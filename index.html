@@ -45,6 +45,8 @@ canvas{display:block;width:100%;height:100%}
 @media (max-height:520px){.w-card{padding:1rem 1.2rem}.w-flourish{display:none}#w-desc{margin-bottom:.9em}}
 @media (prefers-reduced-motion:reduce){.w-card{transform:none;transition:opacity .3s}}
 </style>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="editor.css">
 </head>
 <body>
 <div id="app"><div id="glow"></div><div id="start"><span>Press to Start</span></div><div id="hint"><span>Touch the diary</span></div></div>
@@ -58,6 +60,11 @@ canvas{display:block;width:100%;height:100%}
 </div>
 </div>
 <script src="pwa.js" defer></script>
+<script src="vendor/tiptap.js" defer></script>
+<script src="editor-doc.js" defer></script>
+<script src="editor-page.js" defer></script>
+<script src="editor-toolbar.js" defer></script>
+<script src="editor.js" defer></script>
 <script src="three.min.js"></script>
 <script>
 const T=THREE,$=s=>document.querySelector(s),app=$('#app'),M=Math,rnd=M.random,PI=M.PI,cvs=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
@@ -66,6 +73,8 @@ R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;R.outputEncoding=T.
 app.prepend(R.domElement);
 const S=new T.Scene();S.background=new T.Color('#3a2414');
 const C=new T.PerspectiveCamera(56,1,.1,90),tgt=new T.Vector3(0,0,-.3),dv=new T.Vector3(0,10,3.3),homeP=new T.Vector3(),tmpV=new T.Vector3();
+/* Open-book zoom: once the diary has finished opening the camera dollies in along its normal viewing direction until the whole open book fits. */
+const OZ={t0:null,armed:false,dur:2.6,aim:new T.Vector3(),d:0,done:false};
 const tex=(c,rep)=>{const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;t.anisotropy=8;if(rep){t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rep[0],rep[1])}return t};
 const std=o=>new T.MeshStandardMaterial(o);
 const add=(o,p)=>{(p||S).add(o);return o};
@@ -325,7 +334,30 @@ const hb=new T.Mesh(new T.PlaneGeometry(.24,.2).rotateY(PI/2),hitMat);hb.positio
 S.traverse(o=>{if(o.isMesh&&!o.userData.ns&&o!==gl){o.castShadow=o.receiveShadow=true}});
 
 let startZ=9;
-function fit(){const w=innerWidth,h=innerHeight,a=w/h,k=M.max(1,18/(11.1*a));R.setSize(w,h);C.aspect=a;C.updateProjectionMatrix();C.position.copy(tgt).addScaledVector(dv,k);C.lookAt(tgt);homeP.copy(C.position);startZ=C.position.z+C.position.y*.14+3.4}
+function fit(){const w=innerWidth,h=innerHeight,a=w/h,k=M.max(1,18/(11.1*a));R.setSize(w,h);C.aspect=a;C.updateProjectionMatrix();C.position.copy(tgt).addScaledVector(dv,k);C.lookAt(tgt);homeP.copy(C.position);startZ=C.position.z+C.position.y*.14+3.4;if(OZ.t0!==null)frameBook()}
+/* Where the camera must be so the whole OPEN diary fills the screen with a small margin, looking along the SAME direction as the home view (so angle
+   and perspective are untouched). Solved with the real projection of the real meshes' corners: the aim point is shifted until the book (back cover,
+   page block, spine, open cover) is centred in the viewport, and the distance is scaled until it fits inside the margins; ~10 iterations converge.
+   The brass clasp sticks out of the right edge: it is not used for centring, but it must stay on screen (smaller margin). The ribbon is left out. */
+const FC=new T.PerspectiveCamera(56,1,.1,90),fbDir=dv.clone().normalize();
+function frameBook(){
+const w=innerWidth,h=innerHeight,pts=[],cl=[],bx=new T.Box3();diary.updateMatrixWorld(true);
+const add=o=>{const g=o.geometry.parameters,x=g.width/2,y=g.height/2,z=g.depth/2;for(const sx of[-1,1])for(const sy of[-1,1])for(const sz of[-1,1])pts.push(new T.Vector3(sx*x,sy*y,sz*z).applyMatrix4(o.matrixWorld))};
+diary.children.filter(o=>o.isMesh&&o.geometry.parameters&&o.geometry.parameters.depth>DD-.3).forEach(add);add(covG.children[0]);
+bx.setFromObject(LK);for(const x of[bx.min.x,bx.max.x])for(const y of[bx.min.y,bx.max.y])for(const z of[bx.min.z,bx.max.z])cl.push(new T.Vector3(x,y,z));
+FC.aspect=w/h;FC.fov=C.fov;FC.updateProjectionMatrix();
+const padX=M.max(16,.045*w),padY=M.min(60,M.max(30,.065*h)),ax=1-2*padX/w,ay=1-2*padY/h,cax=1-2*M.max(8,.015*w)/w,cay=1-2*M.max(8,.015*h)/h;
+const ty=M.tan(FC.fov*PI/360),tx=ty*FC.aspect,c=new T.Vector3(),v=new T.Vector3(),r=new T.Vector3(),u=new T.Vector3();pts.forEach(p=>c.add(p));c.multiplyScalar(1/pts.length);let d=14;
+for(let i=0;i<40;i++){FC.position.copy(c).addScaledVector(fbDir,d);FC.lookAt(c);FC.updateMatrixWorld();
+let x0=9,x1=-9,y0=9,y1=-9,cm=0,cn=0;for(const p of pts){v.copy(p).project(FC);x0=M.min(x0,v.x);x1=M.max(x1,v.x);y0=M.min(y0,v.y);y1=M.max(y1,v.y)}
+for(const p of cl){v.copy(p).project(FC);cm=M.max(cm,M.abs(v.x)/cax);cn=M.max(cn,M.abs(v.y)/cay)}
+const cx=(x0+x1)/2,cy=(y0+y1)/2,k=M.max((x1-x0)/2/ax,(y1-y0)/2/ay,cm,cn);r.setFromMatrixColumn(FC.matrixWorld,0);u.setFromMatrixColumn(FC.matrixWorld,1);
+c.addScaledVector(r,cx*d*tx).addScaledVector(u,cy*d*ty);d*=k;if(M.abs(k-1)<1e-5&&M.abs(cx)<1e-5&&M.abs(cy)<1e-5)break}
+OZ.aim.copy(c);OZ.d=d}
+/* 0 -> 1 eased progress of the zoom; it starts only when the opening has finished (PS==='done'), never before */
+function zoomS(t){if(OZ.t0===null&&PS=='done'){if(!OZ.armed){OZ.armed=true;return 0}   /* the cover and diary are updated AFTER the camera in each frame: wait one frame so their transforms are final */
+OZ.dur=matchMedia('(prefers-reduced-motion: reduce)').matches?.8:2.6;OZ.t0=t;frameBook()}
+if(OZ.t0===null)return 0;const k=clamp01((t-OZ.t0)/OZ.dur);OZ.done=k>=1;return k<.5?4*k*k*k:1-M.pow(-2*k+2,3)/2}
 fit();addEventListener('resize',fit);
 diary.position.set(0,0,99);
 
@@ -390,7 +422,8 @@ setTimeout(()=>{camGo(0,2.6);PS='toHome'},3300);setTimeout(()=>{PS='opening';COV
 const clk=new T.Clock(),pD={x:0,z:99,yaw:0};let t0=null,prev=0;
 function loop(){requestAnimationFrame(loop);const t=clk.getElapsedTime(),dt=M.min(t-prev,.05)||.016;prev=t;
 {let kk=clamp01((t-camT0)/camDur),s=camTo==camFrom?camTo:camFrom+(camTo-camFrom)*(kk<.5?4*kk*kk*kk:1-M.pow(-2*kk+2,3)/2);if(camTo!=camFrom&&kk>=1)camFrom=camTo;camS=s;
-if(s>0){lockPose();C.position.lerpVectors(homeP,lp,s);C.position.y+=M.sin(PI*s)*.8;C.lookAt(tmpV.lerpVectors(tgt,ll,s))}else{C.position.copy(homeP);C.position.x+=M.sin(t*.25)*.05;C.lookAt(tgt)}}
+if(s>0){lockPose();C.position.lerpVectors(homeP,lp,s);C.position.y+=M.sin(PI*s)*.8;C.lookAt(tmpV.lerpVectors(tgt,ll,s))}else{const zs=zoomS(t);if(zs>0){const dH=homeP.distanceTo(tgt);tmpV.lerpVectors(tgt,OZ.aim,zs);C.position.copy(tmpV).addScaledVector(fbDir,dH*M.pow(OZ.d/dH,zs));C.position.x+=M.sin(t*.25)*.05*(1-zs);C.lookAt(tmpV)}
+else{C.position.copy(homeP);C.position.x+=M.sin(t*.25)*.05;C.lookAt(tgt)}}}
 if(PS=='anim'&&t0!==null&&t-t0>3.6){PS='ready';hintSet('Touch the diary',true)}
 WH.forEach(w=>{w.cur+=(w.tgt-w.cur)*M.min(1,dt*14);w.g.rotation.z=w.cur});
 ARO+=((PS=='lock'?1:0)-ARO)*M.min(1,dt*5);ARW.visible=ARO>.02;arMat.opacity=.95*ARO;olMat.opacity=.9*ARO;AR.forEach(a=>{const k=a.userData.id==hov?1.3:1;a.scale.setScalar(a.scale.x+(k-a.scale.x)*M.min(1,dt*12))});
@@ -411,7 +444,7 @@ leaves.forEach(l=>{const d=l.userData;l.rotation.x=d.b+M.sin(t*1.1+d.i)*.03+A*M.
 pens.forEach(g=>{const d=g.userData;g.rotation.x=d.rx+Bv*M.sin(t*22+d.i*2)*.035;g.rotation.z=d.rz+Bv*M.cos(t*19+d.i)*.035});
 for(const b of bodies){b.ut+=(((b.under||b.ub>0)?1:0)-b.ut)*M.min(1,dt*6);b.mesh.position.set(b.x,b.y+(.012-b.y)*b.ut,b.z);if(b.thin)b.mesh.scale.y=1-.88*b.ut;b.mesh.rotation.y=b.a;b.ao.position.set(b.x,.006,b.z);
 if(b.roll){const ca=M.cos(b.a),sa=M.sin(b.a);b.roll.rotation.x+=(b.vx*sa+b.vz*ca)*dt/.1}}
-clockTick();R.render(S,C)}
+clockTick();R.render(S,C);if(window.DiaryScene&&DiaryScene.frame)DiaryScene.frame()}
 const D=dp0;loop();
 
 /* music: soft synthesized piano (original, no audio file) */
@@ -430,6 +463,26 @@ const aim=e=>{ptr.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);RAY
 app.addEventListener('click',e=>{if(!on){on=true;PS='anim';app.classList.add('go');music();setTimeout(()=>{t0=clk.getElapsedTime()},600);return}
 aim(e);if(PS=='ready'){if(RAY.intersectObject(diary,true).length)openLockView()}else if(PS=='lock'){const q=RAY.intersectObjects(HIT,false)[0];if(q)bump(q.object.userData.i,q.object.userData.d)}});
 app.addEventListener('pointermove',e=>{if(!on)return;aim(e);let c='default';hov=-1;if(PS=='ready'&&RAY.intersectObject(diary,true).length)c='pointer';else if(PS=='lock'){const q=RAY.intersectObjects(HIT,false)[0];if(q){c='pointer';hov=q.object.userData.id}}app.style.cursor=c});
+/* ---- Diary editor bridge (Phase 1) ----
+   A read-only window onto the scene for editor.js: the camera, whether the diary is open, and the two paper faces.
+   It creates and changes nothing in the scene. */
+window.DiaryScene=(()=>{
+const board=covG.children[0],faces={left:board,right:pgBlk},inv=new T.Matrix4(),tv=new T.Vector3();
+/* Writable face of each page = the big face that points up: the page block's top face (right) and the inside of the open front cover (left; the cover
+   lies upside down, so that is its other big face). corners() fills out[0..3] with that face's WORLD-space corners ordered top-left, top-right,
+   bottom-right, bottom-left as a reader sees them (in the diary's own frame +x is right and -z is up the page). */
+function corners(id,out){const m=faces[id],g=m.geometry.parameters,hx=g.width/2,hy=g.height/2,hz=g.depth/2;
+m.updateWorldMatrix(true,false);diary.updateWorldMatrix(true,false);inv.copy(diary.matrixWorld).invert();
+const wy=y=>tv.set(0,y,0).applyMatrix4(m.matrixWorld).y,y=wy(hy)>=wy(-hy)?hy:-hy;
+const c=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([sx,sz])=>{const p=new T.Vector3(sx*hx,y,sz*hz).applyMatrix4(m.matrixWorld);return{p,l:p.clone().applyMatrix4(inv)}});
+c.sort((a,b)=>a.l.z-b.l.z);const top=c.slice(0,2).sort((a,b)=>a.l.x-b.l.x),bot=c.slice(2).sort((a,b)=>a.l.x-b.l.x);
+[top[0],top[1],bot[1],bot[0]].forEach((q,i)=>out[i].copy(q.p));return out}
+return{camera:C,get state(){return PS},isOpen:()=>PS==='done',isSettled:()=>OZ.done,corners,
+size:id=>{const g=faces[id].geometry.parameters;return{w:g.width,d:g.depth}},   /* page width and depth in world units */
+/* printed ruling of the title page (right), as fractions of the page: keep in sync with paintFP() */
+paper:{right:{rules:{x0:74/512,x1:440/512,y0:270/680,step:34/680,n:10}}},
+frame:null}   /* editor.js sets this; the render loop calls it once per frame, right after drawing */
+})();
 </script>
 </body>
 </html>

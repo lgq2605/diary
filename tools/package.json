@@ -1,0 +1,22 @@
+{
+  "name": "diary-of-tools",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Build tooling ONLY. The site itself has no build step: vendor/tiptap.js is the committed output of `npm run build`, just like three.min.js.",
+  "scripts": {
+    "build": "esbuild src/diary-tiptap.js --bundle --minify --format=iife --target=es2020 --legal-comments=none --outfile=../vendor/tiptap.js"
+  },
+  "dependencies": {
+    "@tiptap/core": "3.35.0",
+    "@tiptap/extension-highlight": "3.35.0",
+    "@tiptap/extension-subscript": "3.35.0",
+    "@tiptap/extension-superscript": "3.35.0",
+    "@tiptap/extension-text-align": "3.35.0",
+    "@tiptap/extension-text-style": "3.35.0",
+    "@tiptap/pm": "3.35.0",
+    "@tiptap/starter-kit": "3.35.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

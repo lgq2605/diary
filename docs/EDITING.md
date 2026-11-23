@@ -1,0 +1,100 @@
+# Diary editing system — architecture, Phase 1 (surfaces), zoom, Phase 2 (traditional writing editor)
+
+## 1. What the project actually is (verified from source)
+- **3D engine:** Three.js **r128**, bundled as `three.min.js`. No React/Vue/framework. Everything is in `index.html` (one inline script) + `pwa.js` + `sw.js`.
+- **No build system.** Static files, deployed by GitHub Pages Actions (`.github/workflows/deploy.yml`) after `check-pwa.js`; `sw.js` precaches a fixed `CORE` list and versions the app by a hash of those files.
+- **Persistence:** none for diary content. Only `localStorage` flags (`diary-of-welcomed`, install state) and `sessionStorage` (reload guard). No IndexedDB.
+- **The "open diary":** a group `diary` containing the page block `pgBlk` (right) and the front cover `covG` (hinged at the spine, rotated by `π − 0.01` when opened). States: `idle → anim → ready → toLock → lock → unlocking → toHome → opening → done`.
+- **There are no separate page meshes and no page turning.**
+  - Right "page" = top face of `pgBlk` (3.95 × 5.4 units, pre-painted title page with ten printed rules).
+  - Left "page" = inside face of the open cover board `covG.children[0]` (4.2 × 5.6 units, dotted endpaper). It is tilted ~0.6° and upside down, so its writable face is the board's other big face.
+- **Camera (before the zoom was added):** perspective, ~72° pitch, FOV 56°, `fit()` re-frames on resize (portrait phones pull the camera back ×3.5), plus an idle sway of ±0.05 units (~±4 px at 1440 px wide). Since the open-book zoom (section 4b) the camera settles on the open book and holds still. Perspective is strong: the far edge of a page is ~16% narrower than the near edge, so an affine fit is not enough.
+- Music is synthesized WebAudio started by the first click; the lock/hint/camera logic only listens to `#app` clicks and `pointermove`.
+
+## 2. Architecture
+**Layers**
+1. *3D diary* (unchanged).
+2. *Bridge* (`window.DiaryScene`, appended to the scene script): read-only — camera, `isOpen()`, per-page world-space face corners, page sizes, printed-rule data. The only line added to the render loop is a call to `DiaryScene.frame()` after `R.render`.
+3. *Editing layer* (`editor.js`/`editor.css`): every frame projects each face's 4 corners through the live camera and applies an exact 3×3 homography as CSS `matrix3d` to an HTML surface. The surface's CSS size equals the page's on-screen size (re-laid-out only on >1% change), so text is crisp and the matrix only adds perspective. Works for any camera pose and any viewport.
+4. *Content + storage* (next phases): below.
+
+**Shared content model** (one source of truth for both modes)
+```
+Page   { id, spread, side, paper, blocks: Block[], frames: { [blockId]: Frame }, updatedAt }
+Block  = { id, type:'text',  doc: <ProseMirror JSON> }
+       | { id, type:'image', assetId, caption, alt }
+       | { id, type:'deco',  kind, assetId? }
+Frame  = { x, y, w, h, rot, z }      // page-relative units; kept even while in flow mode
+```
+- **Traditional mode** = one Tiptap editor per page whose document is *derived* from `blocks` (a `textBlock` container node and a `figure` node, both carrying `blockId`); edits are mapped back to `blocks` on change.
+- **Scrapbook mode** = each block rendered as a positioned box from `frames` (one small Tiptap instance per text box, `<img>` for photos). Blocks with no frame get an auto-placed one.
+- Switching modes only changes the *view*; `blocks` and `frames` persist in both, so no text, formatting or photo is lost. Reading order = `blocks` order.
+- No Tiptap Pages extension: pagination is our own (see open issues).
+
+**Storage (IndexedDB, no library):** DB `diary-of`; stores `meta`, `pages` (index `bySpread`), `assets` (`Blob`, mime, size, downscaled to ≤2000 px). Debounced autosave (~400 ms) + flush on `visibilitychange/pagehide`; `window.pwaUnsaved` then means "a write is pending". Service-worker updates never touch IndexedDB. Request `navigator.storage.persist()` and offer JSON+images export.
+
+**Tiptap without a build step (done in Phase 2):** bundled once with esbuild into `vendor/tiptap.js` (401 KB / 126 KB gzip with all Phase 2 extensions), source and pinned versions in `tools/`, listed in `sw.js` `CORE`, `node_modules` ignored by `.gitignore`.
+
+## 3. Compatibility concerns
+1. **Pages on small screens** (right page, on screen). Before the zoom → after: 1440×900: 338×447 → 553×714 px; 1024×768: 237×312 → 397×514; iPad portrait: 173×226 → 296×384; phone landscape 844×390: 149×197 → 243×314; phone portrait 390×844: 87×113 → 149×193. Both pages stay visible, so portrait phones are still small; a dedicated single-page edit pose (a later camera change) would be needed for comfortable typing there.
+2. **Fonts (done in Phase 2):** 15 woff2 files, 355 KB, latin + vietnamese subsets, all precached. `@fontsource-variable` packages name their families `'<Name> Variable'`; `fonts.css` renames them to the plain names the editor uses (otherwise everything silently falls back to system fonts). The site's original italic 600 title faces stay declared in `index.html`.
+3. **iOS Safari** deletes script-written storage (IndexedDB included) after ~7 days without interaction for sites *not* installed to the Home Screen: persistence request, export, and an install nudge are needed.
+4. **WebKit/Firefox untested:** only Chromium was available. Risk: `contenteditable` caret/selection inside a perspective `matrix3d` on Safari. Fallback if it misbehaves: an edit pose that is nearly top-down, using a 2-D `matrix()`.
+5. **Virtual keyboard:** on Android Chrome the layout viewport shrinks, `resize` fires and `fit()` re-frames the whole scene while typing. Consider `interactive-widget=resizes-visual` in the viewport meta (untested on devices).
+6. **Updates:** `pwaUnsaved` is wired now. With autosave it must return true only while a write is pending.
+7. **Camera sway** is faded out by the zoom so pages hold still while writing (restore by removing the `(1-zs)` factor in the camera block of the render loop). Tracking was verified for both cases.
+7b. **Perspective:** the zoomed camera is ~40% closer with the same FOV and angle, so convergence is stronger (right page far/near edge width 0.84 → 0.76). If that is too strong, blend in a slightly narrower FOV during the zoom.
+8. **Only one spread exists.** Multiple pages need page turning (new leaf geometry/animation, which the brief says not to add yet).
+
+## 4b. Open-book zoom (camera)
+- Starts when the scene reaches `PS==='done'` (≈3.0 s after the cover starts opening, i.e. just after it lands), lasts 2.6 s (0.8 s with `prefers-reduced-motion`), ease-in-out cubic like the site's other camera moves. Nothing moves before that.
+- Same view direction as the home view (`dv`), same FOV. Aim point lerps from `tgt` to the book; distance interpolates geometrically, so zoom speed feels even. No rotation at any moment.
+- `frameBook()` projects the real corners of the back cover, page block, spine and open cover through a scratch camera, shifts the aim until the *book* is centred and scales the distance until it fits inside the margins (`padX = max(16px, 4.5%)`, `padY = clamp(6.5%, 30, 60px)`). The brass clasp is not used for centring but must stay on screen. The ribbon is ignored. It runs on zoom start and on every `resize`.
+- `DiaryScene.isSettled()` tells the editor when the zoom is over; the Edit pill appears then. On screens shorter than 520 px the pill moves to the bottom-right corner so it does not cover the pages.
+- Verified (Chromium): zoom starts 3.0 s after the cover starts; speed 0 → peak → 0, no overshoot, no jumps (160 frames); final direction identical to home; book centred within 0.15 px and not cropped in 9 viewports from 360×640 to 2560×1080; editing surfaces within 0.11 px of the paper after the zoom, a further big camera move and every resize.
+
+## 4c. Phase 2 — the traditional writing editor
+**Modules** (plain scripts, loaded in this order by `index.html`; no build step for the site itself):
+| File | Role |
+|---|---|
+| `vendor/tiptap.js` | Tiptap 3.35.0 + extensions as one static file (401 KB, 126 KB gzip). Built from `tools/src/diary-tiptap.js` with `cd tools && npm install && npm run build`; the output is committed, like `three.min.js`. Exposes `window.DiaryTiptap`. |
+| `editor-doc.js` | **Data only** (`window.DiaryDocs`): one `PageRecord {id, kind:'text', doc, updatedAt}` per physical page, a `spreads` list saying which page ids sit on each open spread, `onChange`, `export()/import()` in plain JSON. In memory only: no localStorage, nothing that can clash with the IndexedDB phase. |
+| `editor-page.js` | One Tiptap editor per page + the **page-full guard** (`window.DiaryPage`). No toolbar, camera or storage. |
+| `editor-toolbar.js` | The toolbar UI (`window.DiaryToolbar`), driven by data tables for fonts, sizes and colours. Talks to whichever page editor is active. |
+| `editor.js` | Page surfaces registered to the 3D paper (Phase 1 camera maths), reading/editing modes, glue. |
+| `fonts.css`, `fonts/*.woff2` | Local writing fonts (latin + vietnamese subsets). |
+
+**Tiptap extensions** (all 3.35.0, checked for duplicates): StarterKit (already includes Underline and undo/redo, so no separate packages; switched off: blockquote, code, codeBlock, horizontalRule, link, trailingNode, dropcursor, gapcursor and why, see the header of `tools/src/diary-tiptap.js`), `TextStyle` + `FontFamily` + `FontSize` + `Color` (all from `@tiptap/extension-text-style` in v3; do **not** also install `extension-color`/`extension-font-family`), `Highlight` (multicolor), `TextAlign`, `Subscript` + `Superscript` (made mutually exclusive: they are not by default), `Placeholder` (from `@tiptap/extensions`), and one small custom `Indent` extension (paragraph/heading `indent` 0–6, list items sink/lift). New dependencies, all build-time only: the eight `@tiptap/*` packages and `esbuild` in `tools/package.json`. Nothing is installed by the site or the deploy.
+
+**Behaviour**
+- Reading mode keeps the same editors, non-editable, drawn on the paper (no outlines, toolbar, pointer capture); edit mode makes them editable and shows the toolbar. Switching never touches the documents; undo history survives the round trip.
+- **Page-full guard:** after each change the real rendered text height is compared with the writing area; a change that would overflow (typing, Enter, a size change, a paste) is undone as a whole (state incl. history) and the page flashes its "page full" note; an already-full page can still be edited down. Nothing is reverted mid-IME-composition (Vietnamese Telex/VNI); the check runs when it ends. Writing areas keep >8% margins and stay clear of the spine. Capacity: 16 lines on the left page, 10 on the right (the 10 printed rules of the title page).
+- **Line grid:** every line sits on the page's line pitch (the printed rules on the right page; first baseline within 0.5 px of the rule at every tested size). Paragraph spacing is therefore 0: Enter twice for a blank line. `--para-gap` in `editor.css` opens paragraphs up if you prefer.
+- **Sizes are stored in `em`** relative to the page's own text size (not px), so documents look the same on every screen; labels are nominal points (Normal = 14).
+- **Paste:** text from elsewhere keeps its structure (bold, lists, headings) but loses foreign fonts/px sizes/colours; text copied from a diary page keeps everything.
+- **Content model for later phases:** one JSON document per page keyed by page id; photos/captions/scrapbook add fields to `PageRecord` (e.g. `blocks`, `frames`) without changing `doc`. `DiaryEditor.showSpread(i)` is a developer hook (no UI) that proves per-page association; the 3D page-turning animation does not exist yet.
+
+**Toolbar:** font family (Serif: Cormorant Garamond, EB Garamond, Georgia; Handwriting: Dancing Script, Patrick Hand, Great Vibes; Sans-serif: Nunito, system sans), size, text colour, highlight, bold/italic/underline/strike, superscript/subscript, paragraph style (text/title/heading/subheading), left/centre/right/justify, bullets, numbers, indent/outdent, undo/redo, select all, clear formatting. State is read back from the editor after every transaction. Desktop: one row; tablet: wraps to two; phone (<720 px wide or <520 px tall): essentials + a "more" button.
+
+## 4. Phase 1 — what was added
+`editor.js`, `editor.css`, `docs/EDITING.md`; in `index.html`: a `<link>`, a deferred `<script>`, one call in the render loop, the read-only bridge at the end of the scene script, and (zoom) `OZ`, `frameBook()`, `zoomS()` plus a branch in the camera block; `sw.js`: two names added to `CORE`; `check-pwa.js`: syntax-checks `editor.js`; `README.md`.
+Editor details: a click anywhere on a page (even its margin) starts writing there; the first text baseline is measured in the browser, so lines sit on the printed rules to <0.1 px. Debug aid: open the site with `?editdebug` (page outlines, corner dots, writing areas). Console: `DiaryEditor.enter() / exit() / text()`.
+
+## 5. Verified in Chromium (software WebGL)
+- Surface corners vs projected paper corners (browser-measured): ≤ 0.09 px across idle sway, a large camera move, and 1440×900, 1920×1080, 1024×768, 768×1024, 390×844, 844×390.
+- Rendered texture rules vs prediction ≤ 0.16 px; independent 3D markers ≤ 0.18 px; text baselines on the printed rules to 0.04 px.
+- Per-frame hook: ~0.03 ms while editing, ~0 while reading. Crisp at DPR 2.
+- Edit button hidden until `done`; Esc and Done both exit; focus returns to the button; text survives re-entering; scene objects, sun, FOV and audio state unchanged; no console errors.
+
+## 6. Next phase
+Persistence (IndexedDB + autosave; `DiaryDocs` already exports/imports plain JSON) · **single-page edit view for phones** (see limits) · page turning (3D) · automatic continuation of text between pages · photos and captions · scrapbook mode · real-device tests (iOS Safari, Android Chrome) · keyboard-roving and screen-reader polish for the toolbar.
+
+## 7. Phase 2 verification (Chromium, software WebGL) and known limits
+Test suites (all pass): main editing 48/48, page-full guard + paste + per-page content + resize 38/38, touch/tablet/phone 20/20, fonts 9/9, camera-zoom regression 16/16.
+Measured text size (normal text, CSS px): 1440×900 25.3 · 1366×768 23.5 · 1024×768 19 · iPad portrait 14.2 · phone landscape 11.6 · **phone portrait 7.1** (right page 149×193 px, line pitch 9.7 px).
+- **Phone portrait is not comfortable.** Typing and every tool work, but both pages share a 390 px-wide screen. The fix is a single-page edit camera view (zoom to the page being written), not built because the brief keeps both pages visible.
+- **Page turning does not exist**, so test 9 was done at the data level (`showSpread`): each page id keeps its own document and formatting across spreads.
+- Only Chromium was available: iOS Safari / Firefox behaviour (caret inside the perspective transform, virtual keyboard resizing the viewport, focus after tapping toolbar buttons) is untested.
+- Text is clipped at the page edge, never scrolled; when the page is full the user must delete or continue elsewhere (continuation is a later phase).
+- Content is in memory only; a reload loses it (as specified). `pwaUnsaved()` stops automatic updates from reloading while text exists.
+- Fonts download on demand when first used (precached by the service worker after install); text widths can change slightly when a font arrives, which re-checks the page-full state.

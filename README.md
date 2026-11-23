@@ -49,11 +49,29 @@ Just publish your changed files — there is no version number to bump and nothi
 
 **For Phase 3 (writing in the diary):** the page exposes two hooks so an update can never lose text.
 `window.pwaUnsaved = () => hasUnsavedText;` makes the update wait; `window.pwaIsIdle` (already set) says when reloading is free.
+`editor.js` already sets `window.pwaUnsaved` (true while any text has been typed), so an update never reloads typed text away.
 
 **See it working:** open the site, DevTools → Application → *Cache Storage*, change a file on the server, wait or
 reopen the app — a new `diary-of-…` cache appears, then replaces the old one.
 
+## Open-book zoom
+When the opening animation has finished (`PS==='done'`), the camera dollies in along its normal viewing direction (same angle, same lens)
+until the whole open book is centred with a small margin, then holds still. The framing is solved from the real meshes in `frameBook()`
+and recomputed on every resize. Tuning knobs live in `frameBook()` (margins `padX`/`padY`) and `OZ.dur` (2.6 s).
+
+## Diary editing
+Once the diary has opened and the camera has settled, a small **Edit** pill appears at the bottom. **Edit** opens the writing tools: click either
+page and write, format with the toolbar (fonts, size, colours, highlight, bold/italic/underline/strike, super/subscript, alignment, headings,
+lists, indent, undo/redo, select all, clear formatting). **Done** or **Esc** returns to reading mode, which shows the same text on the pages.
+Each page holds its own text and cannot overflow (a quiet "page full" note appears). Text lives in memory only until the saving phase, so a reload
+clears it. Add `?editdebug` to the address to draw the page outlines and corner markers.
+
+The editor is made of small plain scripts (no build step for the site): `vendor/tiptap.js` (Tiptap bundle), `editor-doc.js` (page data),
+`editor-page.js` (one editor per page), `editor-toolbar.js`, `editor.js` (placing the pages on the 3D paper), `fonts.css` + `fonts/` (local fonts).
+**Rebuilding `vendor/tiptap.js`** is only needed to change Tiptap extensions: `cd tools && npm install && npm run build`, then commit the new
+`vendor/tiptap.js` (and keep it listed in `sw.js`). Design notes, measurements and the plan for the next phases are in [`docs/EDITING.md`](docs/EDITING.md).
+
 ## Files
 `index.html` the site · `manifest.webmanifest` app name, icons, colours, standalone mode · `sw.js` offline cache + automatic updates ·
-`pwa.js` welcome letter, native install, service worker and updates · `.github/` Pages deploy workflow + safety check · `icons/` 192/512 (+ maskable), Apple and favicon icons ·
+`pwa.js` welcome letter, native install, service worker and updates · `editor*.js`, `editor.css`, `fonts.css`, `fonts/`, `vendor/tiptap.js` diary writing editor · `tools/` build tooling for the Tiptap bundle (not used by the site) · `.github/` Pages deploy workflow + safety check · `icons/` 192/512 (+ maskable), Apple and favicon icons ·
 `_headers` optional (Netlify/Cloudflare) · `three.min.js`, `fonts/` bundled libraries
