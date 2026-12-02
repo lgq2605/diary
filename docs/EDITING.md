@@ -5,7 +5,7 @@
 - **No build system.** Static files, deployed by GitHub Pages Actions (`.github/workflows/deploy.yml`) after `check-pwa.js`; `sw.js` precaches a fixed `CORE` list and versions the app by a hash of those files.
 - **Persistence:** none for diary content. Only `localStorage` flags (`diary-of-welcomed`, install state) and `sessionStorage` (reload guard). No IndexedDB.
 - **The "open diary":** a group `diary` containing the page block `pgBlk` (right) and the front cover `covG` (hinged at the spine, rotated by `π − 0.01` when opened). States: `idle → anim → ready → toLock → lock → unlocking → toHome → opening → done`.
-- **There are no separate page meshes and no page turning.**
+- **(Original state, before the multi-page work) there were no separate page meshes and no page turning.**
   - Right "page" = top face of `pgBlk` (3.95 × 5.4 units, pre-painted title page with ten printed rules).
   - Left "page" = inside face of the open cover board `covG.children[0]` (4.2 × 5.6 units, dotted endpaper). It is tilted ~0.6° and upside down, so its writable face is the board's other big face.
 - **Camera (before the zoom was added):** perspective, ~72° pitch, FOV 56°, `fit()` re-frames on resize (portrait phones pull the camera back ×3.5), plus an idle sway of ±0.05 units (~±4 px at 1440 px wide). Since the open-book zoom (section 4b) the camera settles on the open book and holds still. Perspective is strong: the far edge of a page is ~16% narrower than the near edge, so an affine fit is not enough.
@@ -44,7 +44,7 @@ Frame  = { x, y, w, h, rot, z }      // page-relative units; kept even while in 
 6. **Updates:** `pwaUnsaved` is wired now. With autosave it must return true only while a write is pending.
 7. **Camera sway** is faded out by the zoom so pages hold still while writing (restore by removing the `(1-zs)` factor in the camera block of the render loop). Tracking was verified for both cases.
 7b. **Perspective:** the zoomed camera is ~40% closer with the same FOV and angle, so convergence is stronger (right page far/near edge width 0.84 → 0.76). If that is too strong, blend in a slightly narrower FOV during the zoom.
-8. **Only one spread exists.** Multiple pages need page turning (new leaf geometry/animation, which the brief says not to add yet).
+8. **Multiple pages and page turning (done, section 4d).** The book is now a stack of sheets with a real turning sheet.
 
 ## 4b. Open-book zoom (camera)
 - Starts when the scene reaches `PS==='done'` (≈3.0 s after the cover starts opening, i.e. just after it lands), lasts 2.6 s (0.8 s with `prefers-reduced-motion`), ease-in-out cubic like the site's other camera moves. Nothing moves before that.
@@ -58,7 +58,9 @@ Frame  = { x, y, w, h, rot, z }      // page-relative units; kept even while in 
 | File | Role |
 |---|---|
 | `vendor/tiptap.js` | Tiptap 3.35.0 + extensions as one static file (401 KB, 126 KB gzip). Built from `tools/src/diary-tiptap.js` with `cd tools && npm install && npm run build`; the output is committed, like `three.min.js`. Exposes `window.DiaryTiptap`. |
-| `editor-doc.js` | **Data only** (`window.DiaryDocs`): one `PageRecord {id, kind:'text', doc, updatedAt}` per physical page, a `spreads` list saying which page ids sit on each open spread, `onChange`, `export()/import()` in plain JSON. In memory only: no localStorage, nothing that can clash with the IndexedDB phase. |
+| `editor-doc.js` | **Data only** (`window.DiaryDocs`, schema 2 since the multi-page work): page records with stable ids, the page *order*, derived spreads, settings, `onChange`, `export()/import()` in plain JSON (see 4d). In memory only: no localStorage, nothing that can clash with the IndexedDB phase. |
+| `book3d.js` | The physical pages: stacks, endpaper and the bendable turning sheet (see 4d). |
+| `editor-nav.js` | Page controls: dock, jump menu, add page, numbering toggle, arrow/PageUp/PageDown keys, swipes. |
 | `editor-page.js` | One Tiptap editor per page + the **page-full guard** (`window.DiaryPage`). No toolbar, camera or storage. |
 | `editor-toolbar.js` | The toolbar UI (`window.DiaryToolbar`), driven by data tables for fonts, sizes and colours. Talks to whichever page editor is active. |
 | `editor.js` | Page surfaces registered to the 3D paper (Phase 1 camera maths), reading/editing modes, glue. |
@@ -75,6 +77,19 @@ Frame  = { x, y, w, h, rot, z }      // page-relative units; kept even while in 
 - **Content model for later phases:** one JSON document per page keyed by page id; photos/captions/scrapbook add fields to `PageRecord` (e.g. `blocks`, `frames`) without changing `doc`. `DiaryEditor.showSpread(i)` is a developer hook (no UI) that proves per-page association; the 3D page-turning animation does not exist yet.
 
 **Toolbar:** font family (Serif: Cormorant Garamond, EB Garamond, Georgia; Handwriting: Dancing Script, Patrick Hand, Great Vibes; Sans-serif: Nunito, system sans), size, text colour, highlight, bold/italic/underline/strike, superscript/subscript, paragraph style (text/title/heading/subheading), left/centre/right/justify, bullets, numbers, indent/outdent, undo/redo, select all, clear formatting. State is read back from the editor after every transaction. Desktop: one row; tablet: wraps to two; phone (<720 px wide or <520 px tall): essentials + a "more" button.
+
+## 4d. Phase 2 extension — a diary with many pages, and real page turning
+**Data model (`editor-doc.js`, schema 2).** Pages have unique, stable ids (`pg_<time><counter><random>`, never derived from position). The diary's *order* is a separate id list; page number = index + 1, so inserting or removing a page renumbers everything by itself and each page keeps its document. The inside of the front cover is one extra fixed, unnumbered page (`cover-inside`). Spreads are **derived**, not stored: slot 0 = cover, slot *j* = `order[j-1]`; spread *s* = slots 2s (left) and 2s+1 (right); `p` pages give `floor(p/2)+1` spreads and `ceil(p/2)` sheets. A missing slot is `null`: with an even page count the book ends on the back cover (no right page); with an odd count the last sheet has no back yet and cannot be turned. Settings (`pageNumbers`, default on) are kept apart from content; navigation state (current spread, turning) lives only in `editor.js`. `export()/import()` produce `{schema:2, coverId, order, settings, pages:[{id,kind,doc,updatedAt}]}`, the shape the IndexedDB phase will store. A new diary is a blank book of **10 sheets (20 pages)**: that is what the original 0.34-thick page block physically is (one sheet = 0.034), so turning a page moves one sheet, not a slab. "Add page" appends (the book grows; thickness caps at ~0.5).
+
+**3D (`book3d.js`, added to the existing diary; nothing replaced).** The right stack is `pgBlk` scaled to the sheets still on the right; a left stack (child of the open cover, so it follows the cover's 0.57° tilt) grows with each turned sheet; the back cover gets endpaper that appears once the right stack is empty. One **turning sheet** is a closed, thick mesh (front, back, edges; 24 segments) bent along a curve that pivots about the spine: the outer edge leads, but no part may rotate past the orientation the sheet lands in (otherwise the edge curls down through the stack). It casts and receives shadows and uses the scene's materials and lights. Measured: it starts and lands flush to 0.00000 units, never dips below either stack in 101 sampled poses, thicknesses are exact at every spread, and the camera never moves. Ruled generic pages use the same ruling the writing layer snaps text to.
+
+**Overlay while turning (`editor.js`).** HTML text cannot bend, so during a turn the sheet's two sides are drawn as 24 narrow **strips of the real page DOM** (clones), each warped onto its segment of the bent sheet by a perspective transform, showing the front or back depending on which way that segment faces. The pages underneath get a `clip-path` hole cut to the sheet's exact projected outline, so text vanishes only where paper covers it. The turn is driven from a pre-render hook (`DiaryScene.pre`) so the canvas and the overlay always use the same frame. Jumps of several spreads (menu, add page) flick up to 5 sheets quickly, each standing for several, with text hidden meanwhile, ending exactly on the target.
+
+**Navigation (`editor-nav.js` + edge zones in `editor.js`).** Click the outer right/left edge of a page; Left/Right arrows when the editor doesn't need them (reading mode, focus outside the text, or the caret already at the very end/start of the page's text, which then continues on the next page); PageUp/PageDown always; touch swipes (in edit mode only when the swipe does not start inside the text); a dock with previous / current pages (opens a jump menu listing every spread, with a dot on pages that have writing) / next / add page / page-number toggle. Navigation is refused at the ends (`next()`/`prev()` answer `false`; edges and buttons disable). The caret is remembered per page and restored when returning.
+
+**Page numbers** are drawn from the page's position (small Cormorant, muted brown, bottom outer corner, also on the turning sheet) and are never part of the document. The cover is unnumbered.
+
+**Two bugs worth knowing about (both Tiptap behaviours):** its `focus()` and `blur()` commands defer the real DOM focus/blur to a later animation frame, so a deferred call could land after a later click or turn and steal focus. `DiaryPage.focus()/setEditable()` therefore set the selection and focus/blur synchronously.
 
 ## 4. Phase 1 — what was added
 `editor.js`, `editor.css`, `docs/EDITING.md`; in `index.html`: a `<link>`, a deferred `<script>`, one call in the render loop, the read-only bridge at the end of the scene script, and (zoom) `OZ`, `frameBook()`, `zoomS()` plus a branch in the camera block; `sw.js`: two names added to `CORE`; `check-pwa.js`: syntax-checks `editor.js`; `README.md`.
@@ -93,7 +108,7 @@ Persistence (IndexedDB + autosave; `DiaryDocs` already exports/imports plain JSO
 Test suites (all pass): main editing 48/48, page-full guard + paste + per-page content + resize 38/38, touch/tablet/phone 20/20, fonts 9/9, camera-zoom regression 16/16.
 Measured text size (normal text, CSS px): 1440×900 25.3 · 1366×768 23.5 · 1024×768 19 · iPad portrait 14.2 · phone landscape 11.6 · **phone portrait 7.1** (right page 149×193 px, line pitch 9.7 px).
 - **Phone portrait is not comfortable.** Typing and every tool work, but both pages share a 390 px-wide screen. The fix is a single-page edit camera view (zoom to the page being written), not built because the brief keeps both pages visible.
-- **Page turning does not exist**, so test 9 was done at the data level (`showSpread`): each page id keeps its own document and formatting across spreads.
+- **Page turning** was added afterwards (section 4d); in Phase 2 itself test 9 was done at the data level.
 - Only Chromium was available: iOS Safari / Firefox behaviour (caret inside the perspective transform, virtual keyboard resizing the viewport, focus after tapping toolbar buttons) is untested.
 - Text is clipped at the page edge, never scrolled; when the page is full the user must delete or continue elsewhere (continuation is a later phase).
 - Content is in memory only; a reload loses it (as specified). `pwaUnsaved()` stops automatic updates from reloading while text exists.

@@ -66,11 +66,33 @@
       isFull: () => full, recheck: () => editor && measure(),
       setEditable(b) {
         editable = !!b; if (!editor) return; editor.setEditable(editable);
-        if (!editable) { editor.commands.blur(); const s = getSelection(); if (s && s.anchorNode && host.contains(s.anchorNode)) s.removeAllRanges(); }
+        if (!editable) {                                                          // blur synchronously and only if focused: Tiptap's blur command is deferred a frame and could land after a later focus()
+          if (editor.view.hasFocus()) editor.view.dom.blur();
+          const s = window.getSelection(); if (s && s.anchorNode && host.contains(s.anchorNode)) s.removeAllRanges();
+        }
       },
-      focus(where) {                                  // Tiptap's own focus() defers the DOM focus to the next animation frame, so also focus right away
+      /* the caret/selection, so navigation can bring the writer back to exactly where they were */
+      getSelection() {
+        if (!editor) return null;
+        const ds = window.getSelection();                                         // the real caret: ProseMirror's own state learns of native selection moves a moment later
+        if (editor.view.hasFocus() && ds && ds.rangeCount && editor.view.dom.contains(ds.anchorNode) && editor.view.dom.contains(ds.focusNode)) {
+          try { const a = editor.view.posAtDOM(ds.anchorNode, ds.anchorOffset), f = editor.view.posAtDOM(ds.focusNode, ds.focusOffset); return { from: Math.min(a, f), to: Math.max(a, f) }; } catch (e) { /* fall through */ }
+        }
+        const { from, to } = editor.state.selection; return { from, to };
+      },
+      /* Focus the editor with the caret at 'start', 'end' or a remembered {from,to}. Done synchronously on purpose: Tiptap's own focus() command defers the
+         real DOM focus to a later animation frame, which can fire after the visitor has already clicked into another page and steal the focus back. */
+      focus(where) {
         if (!editor || !editable) return;
-        editor.chain().focus(where === undefined ? 'end' : where).run(); editor.view.focus();
+        const { state, view } = editor, Sel = state.selection.constructor;
+        let sel;
+        try {
+          if (where && typeof where === 'object') {
+            const max = state.doc.content.size, from = Math.max(0, Math.min(max, where.from)), to = Math.max(from, Math.min(max, where.to));
+            sel = Sel.create(state.doc, from, to);
+          } else sel = where === 'start' ? Sel.atStart(state.doc) : Sel.atEnd(state.doc);
+        } catch (e) { sel = Sel.atEnd(state.doc); }
+        view.dispatch(state.tr.setSelection(sel)); view.focus();
       }
     };
   }

@@ -63,10 +63,13 @@ and recomputed on every resize. Tuning knobs live in `frameBook()` (margins `pad
 Once the diary has opened and the camera has settled, a small **Edit** pill appears at the bottom. **Edit** opens the writing tools: click either
 page and write, format with the toolbar (fonts, size, colours, highlight, bold/italic/underline/strike, super/subscript, alignment, headings,
 lists, indent, undo/redo, select all, clear formatting). **Done** or **Esc** returns to reading mode, which shows the same text on the pages.
-Each page holds its own text and cannot overflow (a quiet "page full" note appears). Text lives in memory only until the saving phase, so a reload
-clears it. Add `?editdebug` to the address to draw the page outlines and corner markers.
+The diary is a real, expandable book: it starts as a blank book of 20 pages (10 sheets) and **Add page** (+) appends more. Turn pages by clicking a
+page's outer edge, with the left/right arrow keys (when the editor doesn't need them) or PageUp/PageDown, by swiping on a touch screen, or with the
+dock's previous/next buttons; the page indicator opens a list to jump anywhere. Pages turn as real, bending sheets with shadows. Page numbers
+(small, bottom outer corner) can be switched on or off from the dock. Each page holds its own text, cannot overflow (a quiet "page full" note
+appears), and is kept in memory only until the saving phase, so a reload clears it. Add `?editdebug` to the address to draw the page outlines.
 
-The editor is made of small plain scripts (no build step for the site): `vendor/tiptap.js` (Tiptap bundle), `editor-doc.js` (page data),
+The editor is made of small plain scripts (no build step for the site): `vendor/tiptap.js` (Tiptap bundle), `editor-doc.js` (pages, order, settings), `book3d.js` (the physical sheets), `editor-nav.js` (page controls),
 `editor-page.js` (one editor per page), `editor-toolbar.js`, `editor.js` (placing the pages on the 3D paper), `fonts.css` + `fonts/` (local fonts).
 **Rebuilding `vendor/tiptap.js`** is only needed to change Tiptap extensions: `cd tools && npm install && npm run build`, then commit the new
 `vendor/tiptap.js` (and keep it listed in `sw.js`). Design notes, measurements and the plan for the next phases are in [`docs/EDITING.md`](docs/EDITING.md).

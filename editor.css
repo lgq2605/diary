@@ -1,33 +1,50 @@
 /* Diary of — writing layer styles. Palette and type follow the rest of the site: ivory/cream paper, burgundy #8e2a43, brown #6b4528 / #4a2f1c,
    Cormorant Garamond. The page surfaces are TRANSPARENT: the real 3D paper (texture, light, shadows) stays visible underneath. */
 
-/* ---------- the Edit control ---------- */
-.ed-btn{position:fixed;left:50%;bottom:max(14px,calc(env(safe-area-inset-bottom) + 10px));z-index:25;
-  display:inline-flex;align-items:center;gap:.45em;padding:.4em 1.05em .44em .85em;
+/* ---------- the dock: page controls + the Edit control, one quiet row at the bottom ---------- */
+.ed-dock{position:fixed;left:50%;bottom:max(14px,calc(env(safe-area-inset-bottom) + 10px));z-index:25;display:flex;align-items:center;gap:8px;max-width:calc(100vw - 12px);
+  opacity:0;transform:translate(-50%,8px);transition:opacity .9s ease,transform .9s cubic-bezier(.2,.8,.2,1)}
+.ed-dock.on{opacity:1;transform:translate(-50%,0)}
+.ed-btn{position:relative;display:inline-flex;align-items:center;gap:.45em;padding:.4em 1.05em .44em .85em;flex:none;
   font:italic 600 1.05rem 'Cormorant Garamond',Georgia,serif;letter-spacing:.03em;color:#6b4528;
   background:linear-gradient(#fdf7e8,#f1e3c3);border:1px solid rgba(139,107,66,.55);border-radius:999px;
-  box-shadow:0 6px 18px rgba(36,18,6,.38),inset 0 1px 0 rgba(255,255,255,.7);cursor:pointer;
-  opacity:0;transform:translate(-50%,8px);
-  transition:opacity .9s ease,transform .9s cubic-bezier(.2,.8,.2,1),filter .3s,background .35s,color .35s,border-color .35s}
+  box-shadow:0 6px 18px rgba(36,18,6,.38),inset 0 1px 0 rgba(255,255,255,.7);cursor:pointer;opacity:.92;
+  transition:filter .3s,background .35s,color .35s,border-color .35s}
 .ed-btn[hidden]{display:none}
-.ed-btn.on{opacity:.9;transform:translate(-50%,0)}
 .ed-btn:hover{opacity:1;filter:brightness(1.04)}
 .ed-btn svg{width:1.05em;height:1.05em;flex:none}
 .ed-btn[aria-pressed="true"]{color:#fff8ea;background:linear-gradient(#a24459,#85304a);border-color:rgba(255,232,200,.5);
   box-shadow:0 6px 16px rgba(110,30,55,.35),inset 0 1px 0 rgba(255,255,255,.25)}
 .ed-btn:focus-visible{outline:2px solid rgba(142,42,67,.55);outline-offset:3px}
-/* short (landscape-phone) screens: the open book fills the height, so tuck the control into the bottom-right corner instead of over the pages */
+.ed-nav{display:flex;align-items:center;gap:1px;padding:3px 6px;color:#6b4528;font:600 .95rem 'Cormorant Garamond',Georgia,serif;
+  background:linear-gradient(#fdf8ea,#f3e6c8);border:1px solid rgba(139,107,66,.5);border-radius:999px;box-shadow:0 6px 18px rgba(36,18,6,.38),inset 0 1px 0 rgba(255,255,255,.7);
+  opacity:0;transition:opacity .6s ease}
+.ed-nav.on{opacity:.94}
+.ed-nav:hover,.ed-nav:focus-within{opacity:1}
+.ed-nb{min-width:30px;border-radius:999px}
+.ed-pgind{min-width:5.6em;padding:0 8px;border-radius:999px;white-space:nowrap;font-size:1rem;letter-spacing:.02em}
+.ed-pgind b{font-weight:700;color:#5a3b22}.ed-pgind span{opacity:.6;font-weight:500}
+.ed-sep{width:1px;height:18px;margin:0 3px;background:rgba(139,107,66,.3)}
+.ed-dock .ed-b[data-tip]::after{top:auto;bottom:calc(100% + 9px)}
+.ed-sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.ed-jump{min-width:9em;max-height:min(55vh,360px)}
+.ed-jump .ed-o{font-size:1.05em;padding:4px 12px}
+.ed-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#8e2a43;opacity:.55;flex:none}
+/* short (landscape-phone) screens: the open book fills the height, so tuck the dock into the bottom-right corner instead of over the pages */
 @media (max-height:520px){
-  .ed-btn{left:auto;right:max(14px,env(safe-area-inset-right));transform:translateY(8px)}
-  .ed-btn.on{transform:none}
+  .ed-dock{left:auto;right:max(10px,env(safe-area-inset-right));transform:translateY(8px)}
+  .ed-dock.on{transform:none}
+  .ed-btn{padding:.3em .8em .34em .65em}
 }
+@media (max-width:430px){.ed-btn span{display:none}.ed-btn{padding:.42em .6em}.ed-pgind{min-width:4.6em;padding:0 4px}}
 
 /* ---------- the page surfaces ---------- */
 .ed-root{position:fixed;inset:0;z-index:20;pointer-events:none;overflow:hidden;visibility:hidden}
 .ed-root.shown{visibility:visible}                                  /* shown in reading mode too: the written text is part of the diary */
 /* Each .ed-page is sized by editor.js to the page's size on screen and then warped onto the paper with matrix3d. */
 .ed-page{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform;pointer-events:none;border-radius:2px;
-  transition:box-shadow .35s ease,background .35s ease}
+  transition:box-shadow .35s ease,background .35s ease,opacity .2s ease}
+.ed-page[hidden]{display:none}
 .ed-root.on .ed-page{pointer-events:auto;background:rgba(255,250,236,.07);
   box-shadow:inset 0 0 0 1px rgba(142,42,67,.14),0 0 22px rgba(255,236,190,.22)}
 .ed-root.on .ed-page:hover{background:rgba(255,250,236,.1)}
@@ -67,6 +84,34 @@
 .ed-root.on .ed-page.is-blocked .ed-full{opacity:1;animation:ed-nudge .5s ease}
 .ed-root.on .ed-page.is-blocked .ed-write{box-shadow:0 1px 0 rgba(142,42,67,.85)}
 @keyframes ed-nudge{0%,100%{transform:translateX(0)}20%{transform:translateX(-4px)}45%{transform:translateX(4px)}70%{transform:translateX(-2px)}}
+
+
+/* ---------- page numbers: drawn from the page's position in the diary (never part of the text), small and quiet, in the bottom outer corner ---------- */
+.ed-num{position:absolute;bottom:2.1%;pointer-events:none;-webkit-user-select:none;user-select:none;font-family:'Cormorant Garamond',Georgia,serif;font-weight:600;
+  letter-spacing:.06em;color:rgba(107,69,40,.62);font-variant-numeric:oldstyle-nums;line-height:1}
+.ed-num[hidden]{display:none}
+.ed-page[data-page="left"] .ed-num{left:8.6%}.ed-page[data-page="right"] .ed-num{right:8.6%}
+.ed-root.nums-off .ed-num{display:none}
+
+/* ---------- turning pages ---------- */
+.ed-edge{position:absolute;top:0;bottom:0;width:max(9%,24px);margin:0;padding:0;border:0;background:transparent;cursor:pointer;pointer-events:auto;opacity:0;
+  transition:opacity .25s ease;-webkit-tap-highlight-color:transparent}
+.ed-edge[hidden]{display:none}
+.ed-edge.prev{left:0;background:linear-gradient(90deg,rgba(142,42,67,.13),rgba(142,42,67,0))}
+.ed-edge.next{right:0;background:linear-gradient(270deg,rgba(142,42,67,.13),rgba(142,42,67,0))}
+.ed-edge i{position:absolute;top:50%;width:11px;height:11px;margin-top:-6px;border-top:2px solid rgba(142,42,67,.6);border-right:2px solid rgba(142,42,67,.6)}
+.ed-edge.prev i{left:22%;transform:rotate(-135deg)}.ed-edge.next i{right:22%;transform:rotate(45deg)}
+.ed-edge:hover,.ed-edge:focus-visible{opacity:1}
+@media (hover:none){.ed-edge{background:none!important;opacity:.32}}
+.ed-root.turning .ed-edge{pointer-events:none;opacity:0}
+.ed-root.flicking .ed-page{opacity:0}
+.ed-leaf{position:absolute;inset:0;pointer-events:none}
+/* a clone must NOT be its own compositor layer (.ed-page asks for one): 48 page-sized layers stall painting during a turn */
+.ed-strip{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0;will-change:transform}
+.ed-strip-in{position:absolute;top:0}
+.ed-clone{will-change:auto!important;position:absolute!important;left:0;top:0;transform:none!important;pointer-events:none!important;background:none!important;box-shadow:none!important;transition:none!important;opacity:1!important}
+.ed-clone .ed-num{display:block}.ed-root.nums-off .ed-clone .ed-num{display:none}
+html{touch-action:pan-y pinch-zoom}
 
 /* alignment aid: add ?editdebug to the address, or call DiaryEditor.debug(true) */
 .ed-c{position:absolute;width:0;height:0;pointer-events:none}
@@ -142,6 +187,6 @@
 }
 
 @media (prefers-reduced-motion:reduce){
-  .ed-btn,.ed-page,.ed-tb,.ed-full,.ed-b{transition:none}
+  .ed-btn,.ed-page,.ed-tb,.ed-full,.ed-b,.ed-dock,.ed-nav,.ed-edge{transition:none}
   .ed-root.on .ed-page.is-blocked .ed-full{animation:none}
 }

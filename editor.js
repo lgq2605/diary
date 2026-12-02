@@ -1,39 +1,49 @@
-/* Diary of — writing layer: places the editors on the real 3D pages and switches between reading and editing.
+/* Diary of — writing layer: places the editors on the real 3D pages, turns the pages and switches between reading and editing.
 
-   Modules (all plain scripts, loaded in this order): vendor/tiptap.js (bundle) -> editor-doc.js (page data) -> editor-page.js (one Tiptap editor
-   per page + overflow guard) -> editor-toolbar.js (toolbar UI) -> this file (surfaces, camera registration, modes).
+   Modules (plain scripts, loaded in this order): vendor/tiptap.js -> editor-doc.js (pages, order, settings: DATA) -> editor-page.js (one Tiptap editor
+   per page + page-full guard) -> editor-toolbar.js -> book3d.js (the physical sheets) -> this file -> editor-nav.js (page controls, keys, swipes).
 
-   - Registration: every frame (the scene calls DiaryScene.frame() right after it renders) the four world-space corners of each paper face are
-     projected through the live camera and an exact perspective transform (a 3x3 homography, written as CSS matrix3d) maps the page's HTML surface
-     onto that quad. Surfaces therefore follow the camera, zoom and window resizes with no per-case code. The surface's CSS size equals the page's
-     size on screen, so text stays crisp and the matrix only adds the perspective.
-   - Reading mode: the same Tiptap editors, non-editable, drawn transparently on the paper (no borders, toolbar or pointer capture).
-   - Edit mode: editors editable, toolbar shown, faint page outlines. Content lives in DiaryDocs (memory only, until the IndexedDB phase). */
+   - Registration: every frame (the scene calls DiaryScene.frame() right after it renders) the four world-space corners of each visible paper face
+     are projected through the live camera and an exact perspective transform (matrix3d) maps the page's HTML surface onto that quad.
+   - Two page surfaces exist (left and right of the open book); which page of the diary each shows is decided by the spread (DiaryDocs). Navigation
+     state (current spread, turning) lives HERE, never in the page content.
+   - Turning a page: the 3D sheet (book3d.js) bends and swings over the spine. Its text cannot be an HTML box, so the sheet's two sides are drawn as
+     24 narrow strips of the real page DOM, each warped onto its segment of the bent sheet (front or back, whichever faces up). The pages underneath get
+     a clip-path hole cut to the sheet's exact projected outline, so text disappears exactly where the paper covers it.
+   - Reading mode: the same Tiptap editors, non-editable, drawn on the paper. Edit mode: editable, toolbar shown. Page numbers are drawn from the
+     page's position in the diary (never typed into the document). Content lives in DiaryDocs (memory only until the IndexedDB phase). */
 (() => {
   'use strict';
-  const DS = window.DiaryScene, T = window.THREE, Docs = window.DiaryDocs;
+  const DS = window.DiaryScene, T = window.THREE, Docs = window.DiaryDocs, B3 = window.Book3D;
   if (!DS || !T || !DS.camera) return;                      // the scene did not start: leave the site exactly as it was
-  if (!window.DiaryTiptap || !Docs || !window.DiaryPage || !window.DiaryToolbar) { console.warn('Diary editor not started: a module failed to load'); return; }
-  const C = DS.camera, doc = document, PAGES = ['left', 'right'];
+  if (!window.DiaryTiptap || !Docs || !window.DiaryPage || !window.DiaryToolbar || !B3) { console.warn('Diary editor not started: a module failed to load'); return; }
+  const C = DS.camera, doc = document, PAGES = ['left', 'right'], NSTRIP = B3.N;
 
   /* ---------- DOM ---------- */
   const h = (tag, cls) => { const e = doc.createElement(tag); if (cls) e.className = cls; return e; };
   const root = h('div', 'ed-root'); root.id = 'ed-root';
+  const dock = h('div', 'ed-dock'); dock.id = 'ed-dock';
   const btn = h('button', 'ed-btn'); btn.id = 'ed-btn'; btn.type = 'button'; btn.hidden = true;
   btn.setAttribute('aria-pressed', 'false'); btn.setAttribute('aria-label', 'Edit the diary'); btn.title = 'Edit the diary';
   btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M3.5 20.5l.9-3.9L16.9 4.1a2.1 2.1 0 0 1 3 3L7.4 19.6l-3.9.9z"/><path d="M14.7 6.3l3 3"/></svg><span>Edit</span>';
   const label = btn.querySelector('span');
+  dock.appendChild(btn);
 
   const pg = {};
-  let activeId = 'right', spreadIndex = 0, editing = false, shown = false, dead = false;
+  let activeId = 'right', spread = 0, editing = false, shown = false, dead = false, busy = false, turnState = null;
+  const subs = new Set(), selMap = new Map();          // selMap: remembered caret per page id
+  const fire = type => subs.forEach(fn => { try { fn({ type }); } catch (e) { console.error(e); } });
   const toolbar = window.DiaryToolbar.create({ getEditor: () => pg[activeId] && pg[activeId].ctl.editor });
+
+  const mkEdge = (cls, label) => { const e = h('button', 'ed-edge ' + cls); e.type = 'button'; e.tabIndex = -1; e.setAttribute('aria-hidden', 'true'); e.dataset.tip = label; e.innerHTML = '<i></i>'; return e; };
   for (const id of PAGES) {
-    const box = h('div', 'ed-page'), write = h('div', 'ed-write'), full = h('div', 'ed-full');
+    const box = h('div', 'ed-page'), write = h('div', 'ed-write'), full = h('div', 'ed-full'), num = h('div', 'ed-num');
     box.dataset.page = id; full.textContent = 'page full'; full.setAttribute('aria-live', 'polite');
     for (const k of ['tl', 'tr', 'br', 'bl']) box.appendChild(h('i', 'ed-c ' + k));   // corner markers (visible only in debug)
-    box.append(full, write); root.appendChild(box);
-    const p = pg[id] = { id, box, write, full, w: 0, h: 0, tf: '', blockTimer: 0 };
+    const edge = mkEdge(id === 'left' ? 'prev' : 'next', id === 'left' ? 'Previous page' : 'Next page');
+    box.append(full, write, num, edge); root.appendChild(box);
+    const p = pg[id] = { id, box, write, full, num, edge, w: 0, h: 0, tf: '', hm: null, blockTimer: 0, pageId: null, slot: -1 };
     p.ctl = window.DiaryPage.create({
       id, host: write, label: id === 'left' ? 'Left page' : 'Right page',
       onFocus: () => { activeId = id; toolbar.refresh(); },
@@ -41,21 +51,26 @@
       onFull: (_, f) => box.classList.toggle('is-full', f),
       onBlocked: () => { box.classList.remove('is-blocked'); void box.offsetWidth; box.classList.add('is-blocked'); clearTimeout(p.blockTimer); p.blockTimer = setTimeout(() => box.classList.remove('is-blocked'), 900); }
     });
-    p.ctl.mount(Docs.spread(spreadIndex)[id]);
     box.addEventListener('mousedown', e => {                                  // a click on the page margin or below the text still starts writing, caret at the end
-      if (!editing || e.button || (e.target !== box && e.target !== write)) return;
+      if (!editing || busy || e.button || (e.target !== box && e.target !== write)) return;
       e.preventDefault(); p.ctl.focus('end');
     });
   }
-  doc.body.append(root, btn);
+  const leafBox = h('div', 'ed-leaf'); leafBox.inert = true; root.appendChild(leafBox);      // the turning sheet's text strips live here
+  doc.body.append(root, dock);
   if (/[?&]editdebug\b/.test(location.search)) root.classList.add('ed-debug');
 
   const text = () => ({ left: pg.left.ctl.editor ? pg.left.ctl.editor.getText() : '', right: pg.right.ctl.editor ? pg.right.ctl.editor.getText() : '' });
   /* Updates: pwa.js never reloads the page while this returns true (README: "hooks so an update can never lose text"). */
   if (typeof window.pwaUnsaved !== 'function') window.pwaUnsaved = () => Docs.anyText();
 
-  /* ---------- geometry ---------- */
-  const rules = DS.paper.right.rules, PITCH_WORLD = rules.step * DS.size('right').d;   // one line of the printed ruling, in world units
+  /* ---------- page designs: where the writing area sits on each kind of paper ---------- */
+  const titleRules = DS.paper.right.rules, PITCH_WORLD = titleRules.step * B3.PD;     // one printed line, in world units (same on every page)
+  function designOf(slot) {
+    if (slot === 0) return { kind: 'cover', depth: DD };                                                       // inside of the front cover: dotted endpaper
+    if (slot === 1) return { kind: 'title', rules: titleRules, depth: B3.PD };                                 // first page: the printed title page
+    return { kind: slot % 2 ? 'leafR' : 'leafL', rules: B3.DESIGN[slot % 2 ? 'leafR' : 'leafL'].rules, depth: B3.PD };
+  }
   /* Where the first baseline falls inside a line box depends on how the browser rounds the font's ascent/descent, so measure it instead of
      computing it: a hidden, untransformed copy of the writing style with a zero-size probe sitting on the baseline. */
   const meas = h('div', 'ed-write'), probe = h('span');
@@ -66,17 +81,32 @@
     meas.style.setProperty('--fs', fs + 'px'); meas.style.setProperty('--pitch', pitch + 'px');
     return probe.getBoundingClientRect().top - meas.getBoundingClientRect().top;
   }
+  /* Size a page's box and place its writing area, page number and "page full" note for the given design. */
+  function layoutInto(e, design, w, hh) {
+    const pitch = PITCH_WORLD / design.depth * hh, fs = pitch * .74, padX = fs * .3;
+    e.box.style.width = w + 'px'; e.box.style.height = hh + 'px';
+    let x, y, bw, bh;
+    if (design.rules) {                                                       // sit each line exactly on the printed rules
+      const r = design.rules; x = r.x0 * w; bw = (r.x1 - r.x0) * w; bh = r.n * pitch; y = r.y0 * hh - baselineOffset(fs, pitch);
+    } else { x = .105 * w; bw = .79 * w; y = .095 * hh; bh = Math.floor(.81 * hh / pitch) * pitch; }
+    const s = e.write.style;
+    s.setProperty('--fs', fs.toFixed(2) + 'px'); s.setProperty('--pitch', pitch.toFixed(2) + 'px');
+    s.left = (x - padX) + 'px'; s.width = (bw + 2 * padX) + 'px'; s.top = y + 'px'; s.height = bh + 'px'; s.padding = '0 ' + padX + 'px';
+    if (e.full) { const f = e.full.style; f.left = x + 'px'; f.width = bw + 'px'; f.top = (y + bh + pitch * .12) + 'px'; f.fontSize = (fs * .62).toFixed(2) + 'px'; }
+    if (e.num) { e.num.style.fontSize = (fs * .66).toFixed(2) + 'px'; }
+  }
+  function resize(p, w, hh) { p.w = w; p.h = hh; layoutInto(p, p.design || designOf(p.slot), w, hh); p.ctl.recheck(); }
+
   if (doc.fonts) {
     if (doc.fonts.load) doc.fonts.load("500 20px 'Cormorant Garamond'").then(() => { for (const id of PAGES) pg[id].w = 0; }).catch(() => {});   // re-place once the base font is in
     if (doc.fonts.addEventListener) doc.fonts.addEventListener('loadingdone', () => { for (const id of PAGES) pg[id].ctl.recheck(); });    // a font arriving changes text widths
   }
 
-  const P = [0, 1, 2, 3].map(() => new T.Vector3());
+  /* ---------- geometry ---------- */
+  const P4 = [0, 1, 2, 3].map(() => new T.Vector3()), PV = new T.Vector3();
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-  function project(id) {                                                       // the page's 4 corners in screen pixels (TL, TR, BR, BL)
-    DS.corners(id, P);
-    return P.map(v => { v.project(C); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; });
-  }
+  const toScreen = v => { v.project(C); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; };
+  function project(id) { DS.corners(id, P4); return P4.map(v => toScreen(v)); }       // the page's 4 corners in screen pixels (TL, TR, BR, BL)
   /* Perspective transform taking the w×h box onto the quad q (Heckbert's square-to-quad), as a CSS matrix3d (column-major). */
   function homography(q, w, hh) {
     const [x0, y0] = q[0], [x1, y1] = q[1], [x2, y2] = q[2], [x3, y3] = q[3];
@@ -86,55 +116,66 @@
     const a = x1 - x0 + g * x1, b = x3 - x0 + k * x3, d = y1 - y0 + g * y1, e = y3 - y0 + k * y3;
     return [a / w, d / w, 0, g / w, b / hh, e / hh, 0, k / hh, 0, 0, 1, 0, x0, y0, 0, 1];
   }
-  /* (Re)size a surface to the page's size on screen and place its writing area. Only runs when the size really changed (>1%),
-     so text does not re-wrap from the camera's sub-pixel sway; the matrix absorbs the small remainder. */
-  function resize(p, w, hh) {
-    p.w = w; p.h = hh;
-    const size = DS.size(p.id), pitch = PITCH_WORLD / size.d * hh, fs = pitch * .74, padX = fs * .3;
-    p.box.style.width = w + 'px'; p.box.style.height = hh + 'px';
-    let x, y, bw, bh;
-    if (p.id === 'right') {                                                   // sit each line exactly on the printed rules of the title page
-      x = rules.x0 * w; bw = (rules.x1 - rules.x0) * w; bh = rules.n * pitch;
-      y = rules.y0 * hh - baselineOffset(fs, pitch);                     // first baseline on the first rule
-    } else {                                                                  // inside of the cover: inside the dotted border, same line pitch
-      x = .105 * w; bw = .79 * w; y = .095 * hh; bh = Math.floor(.81 * hh / pitch) * pitch;
-    }
-    const s = p.write.style;
-    s.setProperty('--fs', fs.toFixed(2) + 'px'); s.setProperty('--pitch', pitch.toFixed(2) + 'px');
-    s.left = (x - padX) + 'px'; s.width = (bw + 2 * padX) + 'px'; s.top = y + 'px'; s.height = bh + 'px'; s.padding = '0 ' + padX + 'px';
-    const f = p.full.style; f.left = x + 'px'; f.width = bw + 'px'; f.top = (y + bh + pitch * .12) + 'px'; f.fontSize = (fs * .62).toFixed(2) + 'px';
-    p.ctl.recheck();
+  const css3d = m => 'matrix3d(' + m.map(n => +n.toPrecision(10)).join(',') + ')';
+  function toLocal(m, X, Y) {                                                   // screen point -> page-local px, using that page's matrix (inverse of the 3x3 homography)
+    const a = m[0], d = m[1], g = m[3], b = m[4], e = m[5], hh = m[7], c = m[12], f = m[13];
+    const w = (d * hh - e * g) * X + (b * g - a * hh) * Y + (a * e - b * d);
+    return [((e - f * hh) * X + (c * hh - b) * Y + (b * f - c * e)) / w, ((f * g - d) * X + (a - c * g) * Y + (c * d - a * f)) / w];
   }
   function layout() {
     if (Math.abs(C.aspect - innerWidth / innerHeight) > .002) return;          // the scene has not caught up with a resize yet: keep the last placement
     C.updateMatrixWorld();
     for (const id of PAGES) {
-      const p = pg[id], q = project(id);
+      const p = pg[id]; if (p.box.hidden || !p.pageId) continue;
+      const q = project(id);
       const w = (dist(q[0], q[1]) + dist(q[3], q[2])) / 2, hh = (dist(q[0], q[3]) + dist(q[1], q[2])) / 2;
       if (!(w > 8 && hh > 8)) continue;
       if (!p.w || Math.abs(w - p.w) > p.w * .01 || Math.abs(hh - p.h) > p.h * .01) resize(p, Math.round(w), Math.round(hh));
       const m = homography(q, p.w, p.h); if (!m) continue;
-      const tf = 'matrix3d(' + m.map(n => +n.toPrecision(10)).join(',') + ')';
+      p.hm = m; const tf = css3d(m);
       if (tf !== p.tf) { p.tf = tf; p.box.style.transform = tf; }
     }
+  }
+
+  /* ---------- which page is on which side ---------- */
+  function updateNum(p) { const n = p.pageId ? Docs.pageNumber(p.pageId) : null; p.num.textContent = n || ''; p.num.hidden = !n; }
+  function updateEdges() {
+    pg.left.edge.hidden = !(spread > 0 && pg.left.pageId); pg.right.edge.hidden = !(spread < Docs.spreadCount() - 1 && pg.right.pageId);
+  }
+  function mountSlot(id, pageId) {
+    const p = pg[id]; p.pageId = pageId; p.w = 0; p.tf = '';
+    if (!pageId) { p.ctl.destroy(); p.box.hidden = true; p.slot = -1; p.design = null; return; }
+    p.box.hidden = false; p.slot = Docs.slotOf(pageId); p.design = designOf(p.slot);
+    p.ctl.mount(pageId); p.ctl.setEditable(editing && !busy); updateNum(p);
+  }
+  function remember() { PAGES.forEach(id => { const p = pg[id]; if (p.pageId) { const s = p.ctl.getSelection(); if (s) selMap.set(p.pageId, s); } }); }
+  function mountSpread(s) {
+    spread = s; const sp = Docs.spread(s);
+    PAGES.forEach(id => mountSlot(id, sp[id])); updateEdges(); toolbar.refresh(); fire('spread');
   }
 
   /* ---------- reading <-> editing ---------- */
   function enter() {
     if (editing || dead || !DS.isOpen()) return;
     editing = true; layout();                                                  // placed before the outlines fade in
-    root.classList.add('on'); PAGES.forEach(id => pg[id].ctl.setEditable(true));
+    root.classList.add('on'); if (!busy) PAGES.forEach(id => pg[id].ctl.setEditable(true));
     btn.setAttribute('aria-pressed', 'true'); btn.setAttribute('aria-label', 'Finish editing'); btn.title = 'Finish editing (Esc)'; label.textContent = 'Done';
     toolbar.show();
-    if (matchMedia('(pointer: fine)').matches) pg[activeId].ctl.focus('end');   // on touch screens a tap on a page opens the keyboard
+    if (!busy && matchMedia('(pointer: fine)').matches) focusPage(pg[activeId].pageId ? activeId : 'left');   // on touch screens a tap on a page opens the keyboard
+    fire('mode');
   }
   function exit() {
     if (!editing) return;
     editing = false;
     const had = root.contains(doc.activeElement) || toolbar.el.contains(doc.activeElement);
-    PAGES.forEach(id => pg[id].ctl.setEditable(false)); root.classList.remove('on'); toolbar.hide();
+    remember(); PAGES.forEach(id => pg[id].ctl.setEditable(false)); root.classList.remove('on'); toolbar.hide();
     btn.setAttribute('aria-pressed', 'false'); btn.setAttribute('aria-label', 'Edit the diary'); btn.title = 'Edit the diary'; label.textContent = 'Edit';
     if (had) btn.focus({ preventScroll: true });
+    fire('mode');
+  }
+  function focusPage(id, where) {                                               // focus a page's editor, restoring where the caret was there before (or at `where`)
+    const p = pg[id]; if (!p || !p.pageId) return false;
+    p.ctl.focus(where || selMap.get(p.pageId) || 'end'); return true;
   }
   btn.addEventListener('click', () => (editing ? exit() : enter()));
   doc.addEventListener('keydown', e => {
@@ -142,29 +183,182 @@
     e.preventDefault(); if (toolbar.popOpen) toolbar.closePop(); else exit();
   });
 
+  /* ===================================================================================================================
+     TURNING PAGES
+     =================================================================================================================== */
+  const cleanClone = el => {                                                     // a static, inert copy of a page box for use inside the turning sheet
+    el.querySelectorAll('.ed-c,.ed-full,.ed-edge').forEach(n => n.remove());
+    el.querySelectorAll('[contenteditable],[tabindex],[role],[aria-label]').forEach(n => ['contenteditable', 'tabindex', 'role', 'aria-label', 'aria-multiline'].forEach(a => n.removeAttribute(a)));
+    el.hidden = false; el.style.transform = ''; el.style.clipPath = ''; el.classList.add('ed-clone'); return el;
+  };
+  /* The page as it will look on the sheet: a copy of the live box, or (for a page that is not on screen yet) a hidden off-screen editor laid out like that page. */
+  function pageSnapshot(pageId, w, hh, liveBox) {
+    if (liveBox) return cleanClone(liveBox.cloneNode(true));
+    const g = h('div', 'ed-page ed-ghost'), wr = h('div', 'ed-write'), nm = h('div', 'ed-num');
+    g.dataset.page = Docs.slotOf(pageId) % 2 ? 'right' : 'left';                 // decides which outer corner the page number sits in
+    g.append(wr, nm); g.style.cssText = 'position:fixed;left:-10000px;top:0;visibility:hidden'; doc.body.appendChild(g);
+    const slot = Docs.slotOf(pageId), design = designOf(slot), e = { box: g, write: wr, num: nm, full: null };
+    layoutInto(e, design, w, hh);
+    const ctl = window.DiaryPage.create({ id: 'ghost', host: wr, label: '' }); ctl.mount(pageId); ctl.setEditable(false);
+    const n = Docs.pageNumber(pageId); nm.textContent = n || ''; nm.hidden = !n;
+    const copy = cleanClone(g.cloneNode(true)); copy.style.cssText = ''; copy.style.width = w + 'px'; copy.style.height = hh + 'px';
+    ctl.destroy(); g.remove(); return copy;
+  }
+
+  function buildStrips(frontEl, backEl, fw, fh, bw, bh) {                        // 2 x NSTRIP strips, each an overflow-hidden window onto a copy of the page
+    leafBox.textContent = ''; const out = { front: [], back: [] };
+    for (const [list, el, w, hh] of [[out.front, frontEl, fw, fh], [out.back, backEl, bw, bh]]) {
+      const wj = w / NSTRIP;
+      for (let j = 0; j < NSTRIP; j++) {
+        const s = h('div', 'ed-strip'), inn = h('div', 'ed-strip-in'); s.style.width = (wj + .6) + 'px'; s.style.height = hh + 'px'; s.style.display = 'none';
+        inn.style.left = (-j * wj) + 'px'; inn.style.width = w + 'px'; inn.style.height = hh + 'px';
+        inn.appendChild(j ? el.cloneNode(true) : el); s.appendChild(inn); leafBox.appendChild(s); list.push({ s, wj, w, h: hh, shown: false });
+      }
+    }
+    return out;
+  }
+
+  const spt = [[null, null], [null, null]];                                      // per-frame cache of projected node points
+  function leafFrame() {
+    const ts = turnState; if (!ts || !B3.leaf.active) return;
+    const L = B3.leaf, n1 = L.N + 1;
+    C.updateMatrixWorld();
+    const cache = {}; const P = (i, zs, side) => { const k = i * 4 + (zs < 0 ? 0 : 2) + (side === 'front' ? 0 : 1); return cache[k] || (cache[k] = toScreen(B3.surfacePoint(i, zs, side, PV))); };
+    const sideAt = i => (L.th[i] < Math.PI / 2 ? 'front' : 'back');
+    if (ts.strips) {
+      for (let j = 0; j < L.N; j++) {
+        const side = (L.th[j] + L.th[j + 1]) / 2 < Math.PI / 2 ? 'front' : 'back';
+        const hide = side === 'front' ? ts.strips.back[j] : ts.strips.front[j], me = side === 'front' ? ts.strips.front[j] : ts.strips.back[j];
+        if (hide.shown) { hide.s.style.display = 'none'; hide.shown = false; }
+        const a = side === 'front' ? j : j + 1, b = side === 'front' ? j + 1 : j;       // back side: content runs the other way along the sheet
+        const jc = side === 'front' ? j : L.N - 1 - j;                                    // which column of the page copy this segment shows
+        const q = [P(a, -1, side), P(b, -1, side), P(b, 1, side), P(a, 1, side)];
+        const m = homography(q, me.wj + .6, me.h); if (!m) { if (me.shown) { me.s.style.display = 'none'; me.shown = false; } continue; }
+        if (me.col !== jc) { me.s.firstChild.style.left = (-jc * me.wj) + 'px'; me.col = jc; }
+        me.s.style.transform = css3d(m); if (!me.shown) { me.s.style.display = ''; me.shown = true; }
+      }
+    }
+    /* the sheet's outline on screen, used to cut it out of the pages underneath */
+    const top = [], bot = [];
+    for (let i = 0; i < n1; i++) { const sd = sideAt(i); top.push(P(i, -1, sd)); bot.push(P(i, 1, sd)); }
+    const outline = top.concat(bot.reverse());
+    for (const id of PAGES) {
+      const p = pg[id]; if (p.box.hidden || !p.hm || !p.pageId) continue;
+      const hole = outline.map(([X, Y]) => { const [x, y] = toLocal(p.hm, X, Y); return Math.round(x * 10) / 10 + 'px ' + Math.round(y * 10) / 10 + 'px'; });
+      p.box.style.clipPath = 'polygon(evenodd,0px 0px,' + p.w + 'px 0px,' + p.w + 'px ' + p.h + 'px,0px ' + p.h + 'px,0px 0px,' + hole.join(',') + ',' + hole[0] + ',0px 0px)';
+      if (ts.hold[id]) { if (L.p > ts.hold[id]) { p.box.style.visibility = ''; ts.hold[id] = 0; } else p.box.style.visibility = 'hidden'; }
+    }
+  }
+  function clearTurnVisuals() {
+    leafBox.textContent = ''; PAGES.forEach(id => { pg[id].box.style.clipPath = ''; pg[id].box.style.visibility = ''; }); root.classList.remove('turning');
+  }
+
+  /* One full-detail turn (dir = +1 forward / -1 backward). Resolves when the sheet has landed and the editors show the new pages. */
+  function turnOnce(dir) {
+    return new Promise(done => {
+      const target = spread + dir, sp = Docs.spread(spread), np = Docs.spread(target);
+      const wasEditing = editing; remember(); toolbar.closePop();
+      busy = true; root.classList.add('turning'); PAGES.forEach(id => pg[id].ctl.setEditable(false)); if (doc.activeElement && root.contains(doc.activeElement)) doc.activeElement.blur();
+      const fw = pg.right.w || pg.left.w, fh = pg.right.h || pg.left.h, bw = pg.left.w || fw, bh = pg.left.h || fh;
+      let frontEl, backEl;
+      if (dir === 1) {                      // the right page is carried over; the new left page is its back; the new right page is revealed
+        frontEl = pageSnapshot(sp.right, fw, fh, pg.right.box); backEl = pageSnapshot(np.left, bw, bh, null);
+        mountSlot('right', np.right); turnState = { hold: { right: .05, left: 0 } };
+      } else {                              // the left page is carried back; the new right page is its back; the new left page is revealed
+        backEl = pageSnapshot(sp.left, bw, bh, pg.left.box); frontEl = pageSnapshot(np.right, fw, fh, null);
+        mountSlot('left', np.left); turnState = { hold: { left: .05, right: 0 } };
+      }
+      turnState.strips = buildStrips(frontEl, backEl, fw, fh, bw, bh);
+      B3.begin({
+        dir, onEnd() {
+          if (dir === 1) mountSlot('left', np.left); else mountSlot('right', np.right);
+          spread = target; turnState = null; clearTurnVisuals(); busy = false; updateEdges();
+          PAGES.forEach(id => pg[id].ctl.setEditable(editing));
+          if (wasEditing && editing && matchMedia('(pointer: fine)').matches) focusPage(dir === 1 ? (pg.left.pageId ? 'left' : 'right') : (pg.right.pageId ? 'right' : 'left'));
+          toolbar.refresh(); fire('spread'); done(true);
+        }
+      });
+      fire('turning');
+    });
+  }
+  /* A jump of several spreads: a quick flick of up to 5 sheets (each stands for several), text hidden meanwhile, ending exactly on the target. */
+  async function flickTo(target) {
+    const n = target - spread, dir = n > 0 ? 1 : -1, total = Math.abs(n), k = Math.min(total, 5);
+    const wasEditing = editing; remember(); toolbar.closePop();
+    busy = true; root.classList.add('turning', 'flicking'); PAGES.forEach(id => pg[id].ctl.setEditable(false)); if (doc.activeElement && root.contains(doc.activeElement)) doc.activeElement.blur();
+    fire('turning');
+    let left = total;
+    for (let i = 0; i < k; i++) {
+      const w = i === k - 1 ? left : Math.round(total / k); left -= w;
+      await new Promise(res => B3.begin({ dir, quick: true, weight: w, dur: .26, onEnd: res }));
+    }
+    B3.showSpread(target); mountSpread(target); root.classList.remove('turning', 'flicking'); busy = false;
+    PAGES.forEach(id => pg[id].ctl.setEditable(editing)); updateEdges();
+    if (wasEditing && editing && matchMedia('(pointer: fine)').matches) focusPage(dir === 1 ? (pg.left.pageId ? 'left' : 'right') : (pg.right.pageId ? 'right' : 'left'));
+    toolbar.refresh(); fire('spread'); return true;
+  }
+
+  function goTo(target) {
+    if (busy || !B3.ready || !shown) return Promise.resolve(false);
+    target = Math.max(0, Math.min(Docs.spreadCount() - 1, Math.round(target)));
+    const n = target - spread; if (!n) return Promise.resolve(true);
+    return Math.abs(n) === 1 ? turnOnce(n) : flickTo(target);
+  }
+  const next = () => (spread < Docs.spreadCount() - 1 ? goTo(spread + 1) : Promise.resolve(false));   // a move that is not possible answers false
+  const prev = () => (spread > 0 ? goTo(spread - 1) : Promise.resolve(false));
+
+  /* New blank page at the end of the diary, then show it. */
+  async function addPage() {
+    if (busy || !B3.ready) return null;
+    const id = Docs.addPage(); B3.setSheets(Docs.leafCount());
+    const target = Docs.spreadOf(id);
+    if (target === spread) {                                                    // the book ended on the back cover: the new page appears on the right
+      mountSlot('right', id); updateEdges(); layout(); if (editing) focusPage('right'); fire('pages'); return id;
+    }
+    updateEdges(); fire('pages'); await goTo(target); return id;
+  }
+  Docs.onChange(e => {
+    if (e.type === 'settings') { root.classList.toggle('nums-off', !Docs.getSetting('pageNumbers')); fire('settings'); }
+    else if (e.type === 'pages' || e.type === 'import') {
+      if (B3.ready) B3.setSheets(Docs.leafCount());
+      if (!busy) { spread = Math.min(spread, Docs.spreadCount() - 1); mountSpread(spread); if (B3.ready) B3.showSpread(spread); } fire('pages');
+    }
+  });
+  root.classList.toggle('nums-off', !Docs.getSetting('pageNumbers'));
+
+  /* ---------- the caret at the edge of a page's text (used by the arrow-key page navigation) ---------- */
+  function caretEdge() {
+    const p = pg[activeId]; const e = p && p.ctl.editor; if (!e || !e.view.hasFocus() || !e.isEditable) return null;
+    /* Read the REAL caret (the DOM selection): ProseMirror's own state learns about native selection moves asynchronously, so right after a key press it can lag. */
+    const ds = getSelection(); if (!ds || !ds.rangeCount || !ds.isCollapsed || !e.view.dom.contains(ds.anchorNode)) return null;
+    let pos; try { pos = e.view.posAtDOM(ds.anchorNode, ds.anchorOffset); } catch (err) { return null; }
+    const Sel = e.state.selection.constructor, end = Sel.atEnd(e.state.doc).from, start = Sel.atStart(e.state.doc).from;
+    return { atStart: pos <= start, atEnd: pos >= end, id: activeId };
+  }
+
   /* ---------- per-frame hook (called by the scene right after it renders) ---------- */
   function fail(err) {                                                         // the editing layer can never be allowed to break the diary
-    dead = true; DS.frame = null; try { console.error('Diary editor disabled:', err); PAGES.forEach(id => pg[id].ctl.destroy()); root.remove(); btn.remove(); toolbar.el.remove(); } catch (e) { /* nothing */ }
+    dead = true; DS.frame = null; DS.pre = null; try { console.error('Diary editor disabled:', err); PAGES.forEach(id => pg[id].ctl.destroy()); root.remove(); dock.remove(); toolbar.el.remove(); } catch (e) { /* nothing */ }
   }
   DS.frame = () => {
     try {
-      if (!shown && (DS.isSettled ? DS.isSettled() : DS.isOpen())) {          // the diary has opened and the camera has settled: show the text and the Edit control
-        shown = true; layout(); root.classList.add('shown'); btn.hidden = false; requestAnimationFrame(() => btn.classList.add('on'));
+      if (!shown && (DS.isSettled ? DS.isSettled() : DS.isOpen())) {          // the diary has opened and the camera has settled: show the text and the controls
+        shown = true; B3.init(Docs.leafCount()); mountSpread(0); B3.showSpread(0); layout(); root.classList.add('shown'); btn.hidden = false; requestAnimationFrame(() => { btn.classList.add('on'); dock.classList.add('on'); fire('ready'); });
       }
-      if (shown) layout();                                                     // reading mode shows the text too, so it must stay registered
+      if (shown) { layout(); if (turnState) leafFrame(); }                      // reading mode shows the text too, so it must stay registered
     } catch (err) { fail(err); }
   };
 
-  /* Developer hook (no UI yet): show another spread's pages in the two editors. It exists to prove that each page keeps its own document;
-     the 3D page-turning animation is a separate, later piece of work. */
+  /* Developer hook: show a spread instantly, with no animation. */
   function showSpread(i) {
-    Docs.ensureSpread(i); spreadIndex = i;
-    PAGES.forEach(id => { pg[id].ctl.mount(Docs.spread(i)[id]); pg[id].ctl.setEditable(editing); pg[id].ctl.recheck(); });
-    toolbar.refresh();
+    if (busy) return; i = Math.max(0, Math.min(Docs.spreadCount() - 1, i));
+    if (B3.ready) B3.showSpread(i); mountSpread(i);
   }
   window.DiaryEditor = {
-    enter, exit, text, showSpread, docs: Docs, toolbar, pages: pg,
-    get editing() { return editing; }, get spread() { return spreadIndex; }, get active() { return activeId; },   // active = the page the toolbar currently targets
+    enter, exit, text, showSpread, goTo, next, prev, addPage, caretEdge, focusPage, docs: Docs, toolbar, pages: pg, dock, button: btn,
+    on(fn) { subs.add(fn); return () => subs.delete(fn); },
+    get editing() { return editing; }, get spread() { return spread; }, get active() { return activeId; }, get busy() { return busy; },   // active = the page the toolbar currently targets
+    get spreadCount() { return Docs.spreadCount(); }, get ready() { return shown; },
     debug: on => root.classList.toggle('ed-debug', on !== false)
   };
 })();

@@ -64,7 +64,9 @@ canvas{display:block;width:100%;height:100%}
 <script src="editor-doc.js" defer></script>
 <script src="editor-page.js" defer></script>
 <script src="editor-toolbar.js" defer></script>
+<script src="book3d.js" defer></script>
 <script src="editor.js" defer></script>
+<script src="editor-nav.js" defer></script>
 <script src="three.min.js"></script>
 <script>
 const T=THREE,$=s=>document.querySelector(s),app=$('#app'),M=Math,rnd=M.random,PI=M.PI,cvs=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
@@ -342,7 +344,8 @@ function fit(){const w=innerWidth,h=innerHeight,a=w/h,k=M.max(1,18/(11.1*a));R.s
 const FC=new T.PerspectiveCamera(56,1,.1,90),fbDir=dv.clone().normalize();
 function frameBook(){
 const w=innerWidth,h=innerHeight,pts=[],cl=[],bx=new T.Box3();diary.updateMatrixWorld(true);
-const add=o=>{const g=o.geometry.parameters,x=g.width/2,y=g.height/2,z=g.depth/2;for(const sx of[-1,1])for(const sy of[-1,1])for(const sz of[-1,1])pts.push(new T.Vector3(sx*x,sy*y,sz*z).applyMatrix4(o.matrixWorld))};
+const rest=new T.Matrix4().multiplyMatrices(diary.matrixWorld,new T.Matrix4().makeTranslation(.08,.29,0));   /* the page block at its original size, however many sheets have been turned */
+const add=o=>{const g=o.geometry.parameters,x=g.width/2,y=g.height/2,z=g.depth/2;for(const sx of[-1,1])for(const sy of[-1,1])for(const sz of[-1,1])pts.push(new T.Vector3(sx*x,sy*y,sz*z).applyMatrix4(o===pgBlk?rest:o.matrixWorld))};
 diary.children.filter(o=>o.isMesh&&o.geometry.parameters&&o.geometry.parameters.depth>DD-.3).forEach(add);add(covG.children[0]);
 bx.setFromObject(LK);for(const x of[bx.min.x,bx.max.x])for(const y of[bx.min.y,bx.max.y])for(const z of[bx.min.z,bx.max.z])cl.push(new T.Vector3(x,y,z));
 FC.aspect=w/h;FC.fov=C.fov;FC.updateProjectionMatrix();
@@ -444,7 +447,7 @@ leaves.forEach(l=>{const d=l.userData;l.rotation.x=d.b+M.sin(t*1.1+d.i)*.03+A*M.
 pens.forEach(g=>{const d=g.userData;g.rotation.x=d.rx+Bv*M.sin(t*22+d.i*2)*.035;g.rotation.z=d.rz+Bv*M.cos(t*19+d.i)*.035});
 for(const b of bodies){b.ut+=(((b.under||b.ub>0)?1:0)-b.ut)*M.min(1,dt*6);b.mesh.position.set(b.x,b.y+(.012-b.y)*b.ut,b.z);if(b.thin)b.mesh.scale.y=1-.88*b.ut;b.mesh.rotation.y=b.a;b.ao.position.set(b.x,.006,b.z);
 if(b.roll){const ca=M.cos(b.a),sa=M.sin(b.a);b.roll.rotation.x+=(b.vx*sa+b.vz*ca)*dt/.1}}
-clockTick();R.render(S,C);if(window.DiaryScene&&DiaryScene.frame)DiaryScene.frame()}
+clockTick();if(window.DiaryScene&&DiaryScene.pre)DiaryScene.pre(t);R.render(S,C);if(window.DiaryScene&&DiaryScene.frame)DiaryScene.frame()}
 const D=dp0;loop();
 
 /* music: soft synthesized piano (original, no audio file) */
@@ -467,7 +470,7 @@ app.addEventListener('pointermove',e=>{if(!on)return;aim(e);let c='default';hov=
    A read-only window onto the scene for editor.js: the camera, whether the diary is open, and the two paper faces.
    It creates and changes nothing in the scene. */
 window.DiaryScene=(()=>{
-const board=covG.children[0],faces={left:board,right:pgBlk},inv=new T.Matrix4(),tv=new T.Vector3();
+const board=covG.children[0],faces={left:board,right:pgBlk},inv=new T.Matrix4(),tv=new T.Vector3();   /* book3d.js re-points faces.left/right at the stack tops as sheets are turned */
 /* Writable face of each page = the big face that points up: the page block's top face (right) and the inside of the open front cover (left; the cover
    lies upside down, so that is its other big face). corners() fills out[0..3] with that face's WORLD-space corners ordered top-left, top-right,
    bottom-right, bottom-left as a reader sees them (in the diary's own frame +x is right and -z is up the page). */
@@ -481,6 +484,8 @@ return{camera:C,get state(){return PS},isOpen:()=>PS==='done',isSettled:()=>OZ.d
 size:id=>{const g=faces[id].geometry.parameters;return{w:g.width,d:g.depth}},   /* page width and depth in world units */
 /* printed ruling of the title page (right), as fractions of the page: keep in sync with paintFP() */
 paper:{right:{rules:{x0:74/512,x1:440/512,y0:270/680,step:34/680,n:10}}},
+setFace:(id,m)=>{faces[id]=m},face:id=>faces[id],cover:board,
+pre:null,   /* book3d.js sets this; called once per frame just BEFORE drawing (the turning sheet is animated here) */
 frame:null}   /* editor.js sets this; the render loop calls it once per frame, right after drawing */
 })();
 </script>

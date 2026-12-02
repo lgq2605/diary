@@ -8,7 +8,7 @@ const exists = f => fs.existsSync(path.join(root, f));
 const syntax = (code, name) => { try { new vm.Script(code, { filename: name }); } catch (e) { errors.push(`syntax error in ${name}: ${e.message}`); } };
 
 const sw = read('sw.js'), pwa = read('pwa.js'), html = read('index.html'), manifestText = read('manifest.webmanifest');
-syntax(sw, 'sw.js'); syntax(pwa, 'pwa.js'); for (const f of ['editor.js', 'editor-doc.js', 'editor-page.js', 'editor-toolbar.js']) syntax(read(f), f);
+syntax(sw, 'sw.js'); syntax(pwa, 'pwa.js'); for (const f of ['editor.js', 'editor-doc.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js']) syntax(read(f), f);
 (html.match(/<script>([\s\S]*?)<\/script>/g) || []).forEach((s, i) => syntax(s.replace(/^<script>|<\/script>$/g, ''), 'index.html inline script #' + (i + 1)));
 
 const m = sw.match(/const CORE = (\[[\s\S]*?\]);/);
