@@ -10,7 +10,7 @@
 const PREFIX = 'diary-of-';
 const META = 'diary-of-meta';                       // tiny cache that records which version is active / staged
 const CORE = [
-  './', 'index.html', 'manifest.webmanifest', 'pwa.js', 'editor.js', 'editor-doc.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'editor.css', 'fonts.css', 'vendor/tiptap.js', 'three.min.js',
+  './', 'index.html', 'manifest.webmanifest', 'pwa.js', 'editor.js', 'editor-doc.js', 'diary-store.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'editor.css', 'fonts.css', 'vendor/tiptap.js', 'three.min.js',
   'fonts/cormorant-garamond-latin-600-italic.woff2', 'fonts/great-vibes-latin-400-normal.woff2',
   'fonts/cormorant-garamond-latin-wght-italic.woff2', 'fonts/cormorant-garamond-latin-wght-normal.woff2', 'fonts/cormorant-garamond-vietnamese-wght-italic.woff2', 'fonts/cormorant-garamond-vietnamese-wght-normal.woff2', 'fonts/dancing-script-latin-wght-normal.woff2', 'fonts/dancing-script-vietnamese-wght-normal.woff2', 'fonts/eb-garamond-latin-wght-italic.woff2', 'fonts/eb-garamond-latin-wght-normal.woff2', 'fonts/eb-garamond-vietnamese-wght-italic.woff2', 'fonts/eb-garamond-vietnamese-wght-normal.woff2', 'fonts/great-vibes-vietnamese-400-normal.woff2', 'fonts/nunito-latin-wght-normal.woff2', 'fonts/nunito-vietnamese-wght-normal.woff2', 'fonts/patrick-hand-latin-400-normal.woff2', 'fonts/patrick-hand-vietnamese-400-normal.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-192.png', 'icons/icon-maskable-512.png',

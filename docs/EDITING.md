@@ -113,3 +113,18 @@ Measured text size (normal text, CSS px): 1440×900 25.3 · 1366×768 23.5 · 10
 - Text is clipped at the page edge, never scrolled; when the page is full the user must delete or continue elsewhere (continuation is a later phase).
 - Content is in memory only; a reload loses it (as specified). `pwaUnsaved()` stops automatic updates from reloading while text exists.
 - Fonts download on demand when first used (precached by the service worker after install); text widths can change slightly when a font arrives, which re-checks the page-full state.
+
+## Phase 3 — persistence and photos (partial)
+
+**Files.** `diary-store.js` (new: IndexedDB + photo handling), `tools/src/diary-tiptap.js` → `vendor/tiptap.js` (adds the `diaryImage` node; rebuild with `npm run build` in `tools/`), `editor-page.js` (paste/drop of image files), `editor-toolbar.js` ("Insert photo"), `editor.css`, `index.html`, `sw.js`.
+
+**Database `diary-of`, version 1** (`onupgradeneeded` runs each step from `oldVersion`, so a later version only adds its own step):
+- `meta` (out-of-line key `'diary'`): `{ schema, coverId, order:[pageId], settings, savedAt }`
+- `pages` (keyPath `id`): `{ id, kind:'text', doc:<Tiptap JSON>, updatedAt }`
+- `assets` (keyPath `id`): `{ id, blob, type, name, w, h, bytes, createdAt }`
+
+**Saving.** Each `DiaryDocs` change marks its page dirty; writes are debounced (700 ms), flushed on page turn, mode change, `visibilitychange`, `pagehide` and `beforeunload`. A failed write keeps the pages dirty, shows "Save failed" and retries every 5 s and on the next change. Nothing already typed is dropped; the page-full guard still decides what fits.
+
+**Photos.** Stored as Blobs; the document holds `{ type:'diaryImage', attrs:{ assetId, nw, nh, width, align, caption } }`. JPG, PNG, WebP, GIF, AVIF and BMP up to 25 MB; images over 1600 px or 900 KB are re-encoded (JPEG, or PNG for PNG sources). A photo that does not fit the page is refused with a message and its unused file is deleted. A missing asset shows a "Photo unavailable" placeholder.
+
+**Not built yet.** Resize handles, alignment/caption controls, replace-photo, Export/Import backup, mobile verification, clipboard-paste verification, clean-up of photos whose node was deleted later.

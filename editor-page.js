@@ -49,7 +49,9 @@
         element: host, extensions: TT.createExtensions(), content: Docs.get(id), editable,
         editorProps: {
           attributes: { class: 'ed-prose', role: 'textbox', 'aria-multiline': 'true', 'aria-label': o.label || 'Page', spellcheck: 'true', autocapitalize: 'sentences' },
-          transformPastedHTML: cleanPaste
+          transformPastedHTML: cleanPaste,
+          handlePaste: (v, e) => { const f = window.DiaryImages && DiaryImages.imageFiles(e.clipboardData && e.clipboardData.files); if (f && f.length) { e.preventDefault(); DiaryImages.insertFiles(editor, f); return true; } return false; },
+          handleDrop: (v, e) => { const f = window.DiaryImages && DiaryImages.imageFiles(e.dataTransfer && e.dataTransfer.files); if (f && f.length) { e.preventDefault(); DiaryImages.insertFiles(editor, f); return true; } return false; }
         },
         onFocus: () => o.onFocus && o.onFocus(o.id),
         onTransaction: () => o.onState && o.onState(o.id),

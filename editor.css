@@ -190,3 +190,13 @@ html{touch-action:pan-y pinch-zoom}
   .ed-btn,.ed-page,.ed-tb,.ed-full,.ed-b,.ed-dock,.ed-nav,.ed-edge{transition:none}
   .ed-root.on .ed-page.is-blocked .ed-full{animation:none}
 }
+
+/* ---- Phase 3: save indicator and photos ---- */
+.ed-save{position:fixed;right:14px;bottom:max(14px,calc(env(safe-area-inset-bottom) + 10px));z-index:24;max-width:60vw;font:italic 600 .9rem/1.2 'Cormorant Garamond',Georgia,serif;color:#7a5c4a;opacity:0;transition:opacity .4s;pointer-events:none;text-align:right}
+.ed-save.on{opacity:.85}.ed-save.err{color:#8e2c3c;opacity:1}
+.ed-fig{display:block;margin:.4em auto;width:var(--fw,100%);max-width:100%}
+.ed-fig[data-align=left]{margin-left:0;margin-right:auto}.ed-fig[data-align=right]{margin-left:auto;margin-right:0}
+.ed-fig img{display:block;width:100%;height:auto;aspect-ratio:var(--ar,4/3);max-height:calc(var(--pitch,24px)*9);object-fit:contain;border-radius:2px;background:rgba(120,90,70,.06)}
+.ed-fig figcaption{margin-top:.25em;font-size:.85em;font-style:italic;text-align:center;opacity:.8}
+.ed-fig-missing img{visibility:hidden}.ed-fig-missing::after{content:'Photo unavailable';display:block;text-align:center;font-style:italic;font-size:.85em;opacity:.6;margin-top:-1.4em}
+.ProseMirror-selectednode.ed-fig,.ed-fig.ProseMirror-selectednode img{outline:1.5px solid rgba(142,44,60,.55);outline-offset:2px}

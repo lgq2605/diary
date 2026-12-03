@@ -35,6 +35,7 @@
     indent: svg('<path d="M4 6h16M12 10h8M12 14h8M4 18h16M4 9.5l3 2.5-3 2.5"/>'), outdent: svg('<path d="M4 6h16M12 10h8M12 14h8M4 18h16M7 9.5L4 12l3 2.5"/>'),
     undo: svg('<path d="M8.5 7.5l-4 4 4 4"/><path d="M5 11.5h9.5a4.5 4.5 0 0 1 0 9H11"/>'), redo: svg('<path d="M15.5 7.5l4 4-4 4"/><path d="M19 11.5H9.5a4.5 4.5 0 0 0 0 9H13"/>'),
     all: svg('<rect x="4.5" y="4.5" width="15" height="15" rx="1.5" stroke-dasharray="2.2 2.2"/><path d="M9 9h6M12 9v6"/>'),
+    image: svg('<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.4"/><path d="M5 17l5-5 4 4 2-2 3 3"/>'),
     clear: svg('<path d="M5 6h9M9.5 6v10"/><path d="M14.5 14l5 5M19.5 14l-5 5"/>'),
     marker: svg('<path d="M15 4.5l4.5 4.5L10 18.5 5.5 14z"/><path d="M5.5 14L4 19.5l6-1"/>'),
     chev: svg('<path d="M7 10l5 5 5-5"/>'), more: svg('<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.6"/>')
@@ -165,6 +166,7 @@
     const undo = button('ed-ico', ICON.undo, 'Undo', MOD + 'Z', () => run(c => c.undo())); add(gEdit, undo, e => { undo.disabled = !e.can().undo(); });
     const redo = button('ed-ico', ICON.redo, 'Redo', MOD + (IS_MAC ? SHIFT + 'Z' : 'Y'), () => run(c => c.redo())); add(gEdit, redo, e => { redo.disabled = !e.can().redo(); });
     add(gEdit, button('ed-ico', ICON.all, 'Select all', MOD + 'A', () => run(c => c.selectAll())), () => {}, true);
+    add(gEdit, button('ed-ico', ICON.image, 'Insert photo', '', () => { if (window.DiaryImages) DiaryImages.pick(ed()); }), () => {}, true);
     add(gEdit, button('ed-ico', ICON.clear, 'Clear formatting', '', () => run(c => c.unsetAllMarks())), () => {}, true);
 
     /* "more" button (small screens only: CSS hides it otherwise) */
