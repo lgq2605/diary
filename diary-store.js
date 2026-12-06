@@ -22,12 +22,14 @@
   /* ---------- tiny status label: Saving… / Saved / Save failed ---------- */
   const label = document.createElement('div'); label.className = 'ed-save'; label.setAttribute('role', 'status'); label.setAttribute('aria-live', 'polite');
   let hideT = 0;
-  function status(kind, text, title, ms) {
+  let noticeUntil = 0;                                                    // a short notice (e.g. "no room") must not be wiped by a Saving…/Saved update; only "Save failed" may override it
+  function status(kind, text, title, ms, isNotice) {
+    if (!isNotice && kind !== 'err' && Date.now() < noticeUntil) return;
     if (!label.isConnected) document.body.appendChild(label);
     label.textContent = text; label.title = title || ''; label.className = 'ed-save on' + (kind === 'err' ? ' err' : '');
     clearTimeout(hideT); if (ms) hideT = setTimeout(() => label.classList.remove('on'), ms);
   }
-  const say = msg => status('err', msg, '', 4500);                       // short-lived notices (e.g. a rejected photo)
+  const say = msg => { noticeUntil = Date.now() + 4500; status('err', msg, '', 4500, true); };                       // short-lived notices (e.g. a rejected photo)
 
   /* ---------- IndexedDB plumbing ---------- */
   const rq = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -100,7 +102,16 @@
     } catch (e) {
       console.error('Diary storage unavailable', e); db = null; status('err', 'Save failed', failText(e));
       Docs.pageIds().forEach(id => dirty.add(id));
-    } finally { loading = false; if (db && (orderDirty || dirty.size)) schedule(); }
+    } finally { loading = false; if (db && (orderDirty || dirty.size)) schedule(); if (db) setTimeout(sweep, 4000); }
+  }
+  /* delete photos no page refers to any more (removed, replaced or refused ones); anything younger than 10 minutes is kept so undo and fresh inserts are safe */
+  async function sweep() {
+    try {
+      const used = new Set(); JSON.stringify(Docs.export().pages).replace(/"assetId":"([^"]+)"/g, (m, id) => used.add(id));
+      const all = await rq(db.transaction('assets').objectStore('assets').getAll()), t = db.transaction('assets', 'readwrite');
+      all.forEach(a => { if (!used.has(a.id) && Date.now() - (a.createdAt || 0) > 600000) t.objectStore('assets').delete(a.id); });
+      await txDone(t);
+    } catch (e) { /* best effort */ }
   }
 
   /* ---------- photos ---------- */
@@ -141,13 +152,23 @@
       try {
         const a = await putAsset(f);
         if (editor.isDestroyed) return;
-        editor.chain().focus().insertDiaryImage({ assetId: a.id, nw: a.w, nh: a.h, width: 100, align: 'center', caption: '' }).run();
+        const host = editor.view.dom, wr = host.closest('.ed-write') || host.parentElement, W = host.clientWidth || 400, H = (wr && wr.clientHeight) || 400;
+        const width = Math.max(20, Math.min(100, Math.round((H * 0.42 * a.w / a.h) / W * 100)));      // start at most ~42% of the page tall; resize afterwards
+        editor.chain().focus().insertDiaryImage({ assetId: a.id, nw: a.w, nh: a.h, width, align: 'center', caption: '' }).run();
         if (!JSON.stringify(editor.getJSON()).includes(a.id)) {          // the page-full guard undid the insert: say so and drop the unused file
           await deleteAsset(a.id); say('There is no room for this photo on this page'); return;
         }
       } catch (e) { say(e.message || 'Could not add that photo'); return; }
     }
     status('ok', 'Photo added', '', 1400);
+  }
+  function choose() {                                        // pick ONE photo (used by "Replace photo"); resolves { id, w, h } or null
+    return new Promise(ok => {
+      const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/jpeg,image/png,image/webp,image/gif,image/avif,image/bmp'; i.hidden = true; document.body.appendChild(i);
+      let settled = false; const end = v => { if (!settled) { settled = true; i.remove(); ok(v); } };
+      i.onchange = async () => { const f = imageFiles(i.files)[0]; if (!f) return end(null); try { status('busy', 'Adding photo\u2026'); const a = await putAsset(f); status('ok', 'Photo added', '', 1400); end(a); } catch (e) { say(e.message || 'Could not add that photo'); end(null); } };
+      i.addEventListener('cancel', () => end(null)); i.click();
+    });
   }
   let input = null;
   function pick(editor) {
@@ -157,7 +178,55 @@
     input.click();
   }
 
+
+  /* ---------- backup: one portable JSON file holding the whole diary and every photo (Base64 only inside the file, never in the database) ---------- */
+  const b64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
+  const unb64 = (s, type) => { const bin = atob(s), a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return new Blob([a], { type }); };
+  async function exportFile() {
+    try {
+      await loadingDone; await flush();
+      const diary = Docs.export(), ids = new Set(); JSON.stringify(diary).replace(/"assetId":"([^"]+)"/g, (m, id) => ids.add(id));
+      const parts = ['{"format":"diary-of-backup","version":1,"createdAt":' + Date.now() + ',"diary":' + JSON.stringify(diary) + ',"assets":['];
+      let n = 0;
+      for (const id of ids) {
+        const rec = db ? await rq(db.transaction('assets').objectStore('assets').get(id)) : null; if (!rec || !rec.blob) continue;
+        parts.push((n++ ? ',' : '') + JSON.stringify({ id, type: rec.type, name: rec.name, w: rec.w, h: rec.h, createdAt: rec.createdAt, data: await b64(rec.blob) }));
+      }
+      parts.push(']}');
+      const a = document.createElement('a'), u = URL.createObjectURL(new Blob(parts, { type: 'application/json' }));
+      a.href = u; a.download = 'diary-of-backup-' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000);
+      status('ok', 'Backup exported', '', 2200);
+    } catch (e) { console.error(e); say('Could not export the backup: ' + (e.message || e)); }
+  }
+  async function readBackup(file) {                                  // parse + validate everything BEFORE touching the current diary
+    if (file.size > 600 * 1024 * 1024) throw new Error('That file is too large to be a diary backup');
+    let d; try { d = JSON.parse(await file.text()); } catch (e) { throw new Error('This file is not a valid Diary of backup (it could not be read)'); }
+    const g = d && d.diary, ok = d && d.format === 'diary-of-backup' && d.version === 1 && g && g.schema === Docs.SCHEMA && Array.isArray(g.order) && g.order.length && g.order.every(x => typeof x === 'string') && Array.isArray(g.pages) && g.pages.every(p => p && typeof p.id === 'string') && Array.isArray(d.assets);
+    if (!ok) throw new Error('This is not a Diary of backup, or it was made by a newer version');
+    const assets = d.assets.map(a => { if (!a || typeof a.id !== 'string' || typeof a.data !== 'string' || !/^image\//.test(a.type || '')) throw new Error('The backup contains a damaged photo'); let blob; try { blob = unb64(a.data, a.type); } catch (e) { throw new Error('The backup contains a damaged photo'); } return { id: a.id, blob, type: a.type, name: a.name || 'photo', w: a.w || 0, h: a.h || 0, bytes: blob.size, createdAt: a.createdAt || Date.now() }; });
+    return { diary: g, assets, createdAt: d.createdAt };
+  }
+  function importFile() {
+    const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,application/json'; i.hidden = true; document.body.appendChild(i);
+    i.onchange = async () => {
+      const f = i.files[0]; i.remove(); if (!f) return;
+      try {
+        if (!db) throw new Error('Browser storage is unavailable, so a backup cannot be restored');
+        status('busy', 'Checking backup\u2026'); const b = await readBackup(f);
+        if (!confirm('Replace your current diary with this backup?\n\nBackup: ' + b.diary.order.length + ' pages, ' + b.assets.length + ' photos' + (b.createdAt ? ', saved ' + new Date(b.createdAt).toLocaleDateString() : '') + '.\nEverything in your current diary will be overwritten. Export a backup first if you want to keep it.')) { label.classList.remove('on'); return; }
+        await flush();
+        const old = Docs.pageIds(), t = db.transaction('assets', 'readwrite'); t.objectStore('assets').clear(); b.assets.forEach(a => t.objectStore('assets').put(a)); await txDone(t);
+        urls.forEach(u => URL.revokeObjectURL(u)); urls.clear();
+        Docs.import(b.diary);                                         // fires 'import': every page is saved again and the open spread is rebuilt
+        old.forEach(id => { if (!b.diary.order.includes(id)) removed.add(id); }); schedule();
+        status('ok', 'Backup restored', '', 2600);
+      } catch (e) { console.error(e); say(e.message || 'Could not restore that backup'); }
+    };
+    i.click();
+  }
+
   const loadingDone = init();
-  window.DiaryStore = { ready: loadingDone, flush, assetURL, putAsset, status: () => ({ saved: !dirty.size && !orderDirty && !removed.size, available: !!db }) };
-  window.DiaryImages = { insertFiles, pick, imageFiles };
+  window.DiaryStore = { ready: loadingDone, flush, assetURL, putAsset, deleteAsset, notice: say, status: () => ({ saved: !dirty.size && !orderDirty && !removed.size, available: !!db }) };
+  window.DiaryBackup = { exportFile, importFile };
+  window.DiaryImages = { insertFiles, pick, choose, imageFiles };
 })();

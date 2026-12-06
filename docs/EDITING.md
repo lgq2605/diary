@@ -114,17 +114,24 @@ Measured text size (normal text, CSS px): 1440×900 25.3 · 1366×768 23.5 · 10
 - Content is in memory only; a reload loses it (as specified). `pwaUnsaved()` stops automatic updates from reloading while text exists.
 - Fonts download on demand when first used (precached by the service worker after install); text widths can change slightly when a font arrives, which re-checks the page-full state.
 
-## Phase 3 — persistence and photos (partial)
+## Phase 3 — persistence, photos, backup
 
-**Files.** `diary-store.js` (new: IndexedDB + photo handling), `tools/src/diary-tiptap.js` → `vendor/tiptap.js` (adds the `diaryImage` node; rebuild with `npm run build` in `tools/`), `editor-page.js` (paste/drop of image files), `editor-toolbar.js` ("Insert photo"), `editor.css`, `index.html`, `sw.js`.
+**Files.** `diary-store.js` (new: IndexedDB, photos, backup, save indicator), `tools/src/diary-tiptap.js` → `vendor/tiptap.js` (the `diaryImage` node and its editing view; rebuild with `npm run build` in `tools/`), `editor-page.js` (paste/drop of image files), `editor-toolbar.js` ("Insert photo", always visible), `editor-nav.js` (Export / Import backup buttons), `editor.css`, `index.html`, `sw.js`.
 
 **Database `diary-of`, version 1** (`onupgradeneeded` runs each step from `oldVersion`, so a later version only adds its own step):
 - `meta` (out-of-line key `'diary'`): `{ schema, coverId, order:[pageId], settings, savedAt }`
 - `pages` (keyPath `id`): `{ id, kind:'text', doc:<Tiptap JSON>, updatedAt }`
 - `assets` (keyPath `id`): `{ id, blob, type, name, w, h, bytes, createdAt }`
 
-**Saving.** Each `DiaryDocs` change marks its page dirty; writes are debounced (700 ms), flushed on page turn, mode change, `visibilitychange`, `pagehide` and `beforeunload`. A failed write keeps the pages dirty, shows "Save failed" and retries every 5 s and on the next change. Nothing already typed is dropped; the page-full guard still decides what fits.
+**Saving.** Each `DiaryDocs` change marks its page dirty; writes are debounced (700 ms) and flushed on page turn, mode change, `visibilitychange`, `pagehide` and `beforeunload`. A failed write keeps the pages dirty, shows "Save failed" and retries every 5 s and on the next change. Short notices (for example "no room") are not overwritten by Saving…/Saved. Photos no page refers to (older than 10 minutes) are deleted a few seconds after load.
 
-**Photos.** Stored as Blobs; the document holds `{ type:'diaryImage', attrs:{ assetId, nw, nh, width, align, caption } }`. JPG, PNG, WebP, GIF, AVIF and BMP up to 25 MB; images over 1600 px or 900 KB are re-encoded (JPEG, or PNG for PNG sources). A photo that does not fit the page is refused with a message and its unused file is deleted. A missing asset shows a "Photo unavailable" placeholder.
+**Photos.** Blobs in `assets`; the document holds `{ type:'diaryImage', attrs:{ assetId, nw, nh, width (% of the writing width), align, caption } }`. JPG, PNG, WebP, GIF, AVIF, BMP up to 25 MB; images over 1600 px or 900 KB are re-encoded (the optimised copy is what is kept). Insert by toolbar button, drag-and-drop or paste. New photos start at most ~42% of the page tall.
+- Selecting a photo (click or tap) shows four corner handles (aspect ratio kept, 12-100 %; left handles grow when dragged left; a centred photo grows on both sides) and one floating tool bar above the dock: align left/centre/right, replace, remove, caption. The bar is outside the 3D page because the page is only ~150 px wide on a phone.
+- Anything that would overflow the page (a bigger photo, a caption, a replacement, a new photo) is undone by the page-full guard and the visitor sees "There is no room on this page for that change" / "...for this photo"; the unused file is deleted.
+- A missing asset shows "Photo unavailable".
 
-**Not built yet.** Resize handles, alignment/caption controls, replace-photo, Export/Import backup, mobile verification, clipboard-paste verification, clean-up of photos whose node was deleted later.
+**Backup.** Dock buttons export `diary-of-backup-YYYY-MM-DD.json` (`{ format:'diary-of-backup', version:1, diary:<export()>, assets:[{ id, type, w, h, data:<Base64> }] }`) and import one. Import validates the whole file first, asks before overwriting, then replaces assets and pages in one go.
+
+**Tests run (Chromium with software WebGL, emulated devices).** Persistence/photos 17/17; photo editing and backup 33/33; Phase 2 multi-page 26/26; swipe logic 9/9; touch (phone portrait, phone landscape, tablet) 37/37; no-room cases 3/3. (The multi-page, swipe and touch runs were made one change before the last small notice fix.)
+
+**Limits.** Not tested in Safari, Firefox or on real devices. The 10-minute photo clean-up has no automated test. A photo is only ~60 px wide on a phone in portrait because the book is small. Photos are stored as the optimised copy, not the original file; backups hold that copy. Clearing the site's data deletes the diary, so export backups regularly.

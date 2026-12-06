@@ -75,15 +75,77 @@ const DiaryImage = Node.create({
     return ['figure', { class: 'ed-fig', 'data-asset-id': a.assetId, 'data-nw': a.nw, 'data-nh': a.nh, 'data-width': a.width, 'data-align': a.align, 'data-caption': a.caption, style: '--fw:' + a.width + '%;--ar:' + a.nw + '/' + a.nh }, ['img', { alt: a.caption || 'Photo' }]]
   },
   addNodeView() {
-    return ({ node }) => {
-      const a = node.attrs, dom = document.createElement('figure'), img = document.createElement('img')
-      dom.className = 'ed-fig'; dom.setAttribute('data-align', a.align); dom.style.setProperty('--fw', a.width + '%'); dom.style.setProperty('--ar', a.nw + '/' + a.nh)
-      img.alt = a.caption || 'Photo'; img.draggable = false; dom.appendChild(img)
-      if (a.caption) { const c = document.createElement('figcaption'); c.textContent = a.caption; dom.appendChild(c) }
-      const S = window.DiaryStore
-      if (S && a.assetId) S.assetURL(a.assetId).then(u => { if (u) img.src = u; else dom.classList.add('ed-fig-missing') })
-      else dom.classList.add('ed-fig-missing')
-      return { dom }
+    const SV = d => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>'
+    const IC = { l: SV('<path d="M4 6h16M4 12h9M4 18h13"/>'), c: SV('<path d="M4 6h16M7.5 12h9M5.5 18h13"/>'), r: SV('<path d="M4 6h16M11 12h9M7 18h13"/>'),
+                 rep: SV('<path d="M5 12a7 7 0 0 1 12-4.9L19 9M19 4.5V9h-4.5M19 12a7 7 0 0 1-12 4.9L5 15M5 19.5V15h4.5"/>'), del: SV('<path d="M6 6l12 12M18 6L6 18"/>') }
+    const el = (t, c) => { const e = document.createElement(t); if (c) e.className = c; return e }
+    /* ONE floating tool bar shared by every photo (align, replace, remove, caption). It lives outside the 3D page on purpose: on a phone the page is only
+       ~150 px wide, so a bar attached to the photo would spill over the neighbouring page or the page-turn zones and could not be tapped. */
+    let bar = null, capIn = null, aligns = [], active = null
+    const sync = () => { if (!active || !bar) return; const a = active.attrs(); aligns.forEach((b, k) => b.classList.toggle('on', a.align === ['left', 'center', 'right'][k])); if (document.activeElement !== capIn) capIn.value = a.caption || '' }
+    const hideBar = v => { if (active === v) { active = null; if (bar) bar.hidden = true } }
+    const showBar = v => {
+      if (!bar) {
+        bar = el('div', 'ed-figbar'); bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', 'Photo tools')
+        bar.addEventListener('mousedown', e => { if (e.target !== capIn) e.preventDefault() })        // keep the editor's focus and selection
+        const row = el('div', 'ed-figrow'), btn = (cls, label, icon, fn) => { const b = el('button', 'ed-figb ' + cls); b.type = 'button'; b.title = label; b.setAttribute('aria-label', label); b.innerHTML = icon; b.addEventListener('click', e => { e.preventDefault(); if (active) fn(active) }); return b }
+        aligns = ['left', 'center', 'right'].map((a, k) => btn('ed-al-' + a, 'Align ' + a, IC['lcr'[k]], w => w.set({ align: a })))
+        row.append(...aligns, btn('ed-rep', 'Replace photo', IC.rep, w => w.replace()), btn('ed-del', 'Remove photo', IC.del, w => w.remove()))
+        capIn = el('input', 'ed-capin'); capIn.type = 'text'; capIn.maxLength = 160; capIn.placeholder = 'Add a caption\u2026'; capIn.setAttribute('aria-label', 'Photo caption')
+        capIn.addEventListener('change', () => { if (active) active.set({ caption: capIn.value.trim() }) })
+        capIn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); capIn.blur() } else if (e.key === 'Escape') { capIn.value = active ? active.attrs().caption || '' : ''; capIn.blur() } })
+        bar.append(row, capIn); document.body.appendChild(bar)
+      }
+      active = v; bar.hidden = false; sync()
+    }
+    return ({ node, editor, getPos }) => {
+      let cur = node, shown = null
+      const dom = el('figure', 'ed-fig'), wrap = el('div', 'ed-imgwrap'), img = el('img'), cap = el('figcaption', 'ed-cap')
+      const grips = ['tl', 'tr', 'bl', 'br'].map(c => { const g = el('i', 'ed-grip ' + c); g.title = 'Drag to resize'; return g })
+      img.draggable = false; wrap.append(img, ...grips); dom.append(wrap, cap)
+      /* returns false when the page-full guard undid the change (e.g. a bigger photo or a caption that no longer fits); the visitor is told why */
+      const set = attrs => {
+        const pos = getPos(); if (typeof pos !== 'number') return false
+        editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, Object.assign({}, cur.attrs, attrs)))
+        const now = editor.state.doc.nodeAt(pos), ok = !!now && now.type === cur.type && Object.keys(attrs).every(k => now.attrs[k] === attrs[k])
+        if (!ok && window.DiaryStore && DiaryStore.notice) DiaryStore.notice('There is no room on this page for that change')
+        requestAnimationFrame(paint); return ok
+      }
+      const self = {
+        attrs: () => cur.attrs, set,
+        remove() { const pos = getPos(); if (typeof pos === 'number') editor.view.dispatch(editor.state.tr.delete(pos, pos + cur.nodeSize)) },
+        async replace() { const r = window.DiaryImages && await DiaryImages.choose(); if (r && !set({ assetId: r.id, nw: r.w, nh: r.h }) && window.DiaryStore && DiaryStore.deleteAsset) DiaryStore.deleteAsset(r.id) }
+      }
+      function paint() {
+        const a = cur.attrs
+        dom.setAttribute('data-align', a.align); dom.style.setProperty('--fw', a.width + '%'); dom.style.setProperty('--ar', a.nw + '/' + a.nh)
+        dom.classList.toggle('ed-has-cap', !!a.caption); cap.textContent = a.caption || ''; img.alt = a.caption || 'Photo'
+        const S = window.DiaryStore
+        if (a.assetId !== shown) { shown = a.assetId; dom.classList.remove('ed-fig-missing'); img.removeAttribute('src')
+          if (S && a.assetId) S.assetURL(a.assetId).then(u => { if (shown !== a.assetId) return; if (u) img.src = u; else dom.classList.add('ed-fig-missing') }); else dom.classList.add('ed-fig-missing') }
+        if (active === self) sync()
+      }
+      /* A tap on a touch screen reaches the photo as mouse events too, but ProseMirror does not always turn it into a node selection there: select explicitly. */
+      dom.addEventListener('click', e => { if (!editor.isEditable || (e.target.closest && e.target.closest('.ed-grip'))) return; const pos = getPos(); if (typeof pos === 'number') editor.commands.setNodeSelection(pos) })
+      grips.forEach(grip => grip.addEventListener('pointerdown', e => {
+        e.preventDefault(); e.stopPropagation(); try { grip.setPointerCapture(e.pointerId) } catch (err) { /* synthetic pointers cannot be captured */ }
+        const host = dom.parentElement, hostW = host.clientWidth || 1, k = dom.offsetWidth / (dom.getBoundingClientRect().width || 1)    // screen px -> page px (the page is in 3D)
+        const x0 = e.clientX, w0 = dom.offsetWidth, dir = grip.classList.contains('tl') || grip.classList.contains('bl') ? -1 : 1     // left handles grow when dragged left
+        const mul = cur.attrs.align === 'center' ? 2 : 1                                                                           // a centred photo grows on both sides
+        let pct = cur.attrs.width
+        const mv = ev => { pct = Math.max(12, Math.min(100, Math.round((w0 + (ev.clientX - x0) * k * dir * mul) / hostW * 100))); dom.style.setProperty('--fw', pct + '%') }
+        const up = () => { grip.removeEventListener('pointermove', mv); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up); if (pct !== cur.attrs.width) set({ width: pct }); else paint() }
+        grip.addEventListener('pointermove', mv); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up)
+      }))
+      paint()
+      return {
+        dom,
+        update(n) { if (n.type !== cur.type) return false; cur = n; paint(); if (active === self && !editor.isEditable) { hideBar(self); dom.classList.remove('ed-sel') } return true },
+        selectNode() { if (editor.isEditable) { dom.classList.add('ed-sel'); showBar(self) } }, deselectNode() { dom.classList.remove('ed-sel'); hideBar(self) },
+        destroy() { hideBar(self) },
+        stopEvent: e => !!(e.target && e.target.closest && e.target.closest('.ed-grip')),
+        ignoreMutation: () => true
+      }
     }
   },
   addCommands() {

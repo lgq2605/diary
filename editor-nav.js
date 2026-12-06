@@ -10,7 +10,8 @@
   const doc = document, h = (t, c, html) => { const e = doc.createElement(t); if (c) e.className = c; if (html != null) e.innerHTML = html; return e; };
   const svg = p => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + p + '</svg>';
   const ICON = { prev: svg('<path d="M14.5 6l-6 6 6 6"/>'), next: svg('<path d="M9.5 6l6 6-6 6"/>'), add: svg('<path d="M12 5v14M5 12h14"/>'),
-                 nums: svg('<path d="M9 4.5L7.5 19.5M16.5 4.5L15 19.5M4.5 9h15M4 15h15"/>') };
+                 nums: svg('<path d="M9 4.5L7.5 19.5M16.5 4.5L15 19.5M4.5 9h15M4 15h15"/>'),
+                 exp: svg('<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/>'), imp: svg('<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 19.5h14"/>') };
   const IS_MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
 
   const nav = h('div', 'ed-nav'); nav.setAttribute('role', 'group'); nav.setAttribute('aria-label', 'Pages');
@@ -20,7 +21,9 @@
   const bInd = h('button', 'ed-b ed-pgind'); bInd.type = 'button'; bInd.dataset.tip = 'Go to a page'; bInd.setAttribute('aria-haspopup', 'listbox'); bInd.setAttribute('aria-expanded', 'false');
   const bAdd = mk('ed-addb', ICON.add, 'Add a new page', async () => { const id = await E.addPage(); if (id) announce('Page ' + Docs.pageNumber(id) + ' added'); });
   const bNums = mk('ed-numsb', ICON.nums, 'Page numbers', () => Docs.setSetting('pageNumbers', !Docs.getSetting('pageNumbers')));
-  nav.append(bPrev, bInd, bNext, h('i', 'ed-sep'), bAdd, bNums);
+  const bExp = mk('ed-expb', ICON.exp, 'Export diary backup', () => { if (window.DiaryBackup) DiaryBackup.exportFile(); });
+  const bImp = mk('ed-impb', ICON.imp, 'Import diary backup', () => { if (window.DiaryBackup) DiaryBackup.importFile(); });
+  nav.append(bPrev, bInd, bNext, h('i', 'ed-sep'), bAdd, bNums, h('i', 'ed-sep'), bExp, bImp);
   const live = h('div', 'ed-sr'); live.setAttribute('aria-live', 'polite');
   E.dock.insertBefore(nav, E.button); doc.body.appendChild(live);
   function announce(t) { live.textContent = ''; setTimeout(() => { live.textContent = t; }, 30); }

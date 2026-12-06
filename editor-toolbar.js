@@ -166,7 +166,7 @@
     const undo = button('ed-ico', ICON.undo, 'Undo', MOD + 'Z', () => run(c => c.undo())); add(gEdit, undo, e => { undo.disabled = !e.can().undo(); });
     const redo = button('ed-ico', ICON.redo, 'Redo', MOD + (IS_MAC ? SHIFT + 'Z' : 'Y'), () => run(c => c.redo())); add(gEdit, redo, e => { redo.disabled = !e.can().redo(); });
     add(gEdit, button('ed-ico', ICON.all, 'Select all', MOD + 'A', () => run(c => c.selectAll())), () => {}, true);
-    add(gEdit, button('ed-ico', ICON.image, 'Insert photo', '', () => { if (window.DiaryImages) DiaryImages.pick(ed()); }), () => {}, true);
+    add(gEdit, button('ed-ico', ICON.image, 'Insert photo', '', () => { if (window.DiaryImages) DiaryImages.pick(ed()); }), () => {});
     add(gEdit, button('ed-ico', ICON.clear, 'Clear formatting', '', () => run(c => c.unsetAllMarks())), () => {}, true);
 
     /* "more" button (small screens only: CSS hides it otherwise) */
