@@ -69,6 +69,7 @@ canvas{display:block;width:100%;height:100%}
 <script src="editor.js" defer></script>
 <script src="editor-nav.js" defer></script>
 <script src="three.min.js"></script>
+<script src="desk-physics.js"></script>
 <script>
 const T=THREE,$=s=>document.querySelector(s),app=$('#app'),M=Math,rnd=M.random,PI=M.PI,cvs=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
 const R=new T.WebGLRenderer({antialias:true});R.setPixelRatio(M.min(devicePixelRatio,2));
@@ -204,7 +205,7 @@ const gs=grp(-2.8,-1.2,.4),gm=std({color:0x30343c,metalness:.6,roughness:.3});
 
 /* loose items: real rigid bodies the diary can push */
 const bodies=[];
-function dyn(mesh,x,z,a,pts,r,m,mu,mw,iR,y,roll){x+=(x>-2&&x<2.4)?1:0;S.add(mesh);const b={dir:1,dT:0,s:1,ub:0,ut:0,under:0,blk:0,stuck:0,thin:0,mesh,x,z,a,vx:0,vz:0,w:0,pts,r,m,mu,mw,I:m*iR*iR,y,roll,ao:blob(x,z,iR*2.4,iR*2.4,.4)};bodies.push(b);return b}
+function dyn(mesh,x,z,a,pts,r,m,mu,mw,iR,y,roll){x+=(x>-2&&x<2.4)?1:0;S.add(mesh);const b={thin:0,mesh,x,z,a,vx:0,vz:0,w:0,pts,r,m,mu,mw,I:m*iR*iR,y,roll,ao:blob(x,z,iR*2.4,iR*2.4,.4)};bodies.push(b);return b}
 function pTex(base,seed){const c=cvs(256,340),g=c.getContext('2d');g.fillStyle=base;g.fillRect(0,0,256,340);for(let i=0;i<500;i++){g.fillStyle=`rgba(120,100,60,${rnd()*.05})`;g.fillRect(rnd()*256,rnd()*340,rnd()*5+1,1)}
 g.strokeStyle='rgba(110,140,200,.35)';for(let y=44;y<330;y+=15){g.beginPath();g.moveTo(0,y);g.lineTo(256,y);g.stroke()}g.strokeStyle='rgba(220,90,90,.45)';g.beginPath();g.moveTo(30,0);g.lineTo(30,340);g.stroke();
 g.strokeStyle=seed%2?'#26356b':'#4a4a52';g.lineWidth=1.3;for(let y=58;y<300;y+=15){if(rnd()<.12)continue;g.beginPath();let x=38;g.moveTo(x,y);const len=60+rnd()*150;for(;x<38+len;x+=2.5)g.lineTo(x,y-2-M.abs(M.sin(x*.7+seed*3+y))*3.5*rnd()+rnd());g.stroke()}
@@ -372,40 +373,23 @@ dg.setAttribute('position',new T.BufferAttribute(dpos,3));
 const dc=cvs(32,32),dgx=dc.getContext('2d'),dr=dgx.createRadialGradient(16,16,0,16,16,16);dr.addColorStop(0,'rgba(255,240,190,1)');dr.addColorStop(1,'rgba(255,220,140,0)');dgx.fillStyle=dr;dgx.fillRect(0,0,32,32);
 const dust=add(new T.Points(dg,new T.PointsMaterial({size:.14,map:new T.CanvasTexture(dc),transparent:true,opacity:.75,depthWrite:false,blending:T.AdditiveBlending})));dust.userData.ns=1;
 
-/* physics: diary is a kinematic box pushed across the desk; loose items are 2D rigid bodies (point samples) with friction */
-let pv=0,hv=0;
-const CAP=.04,LAT=.012,MAXC=.02,BOXES=[[0,2.1,0,2.8,0],[2.5,.4,0,1.3,1]];   /* diary box + separate lock-clearance box: [centre u, half u, centre v, half v, isLock] */
-function pickDir(b){if(b.dT>0)return b.dir;const sc=d=>{let o=0;for(const k of[1.2,2.4]){const x=b.x+d*k;if(M.abs(x)>9.2){o-=2;continue}for(const s of st)if(s.hx?(M.abs(x-s.x)<s.hx+.3&&M.abs(b.z-s.z)<s.hz+.3):(M.hypot(x-s.x,b.z-s.z)<s.r+.3))o--}return o};b.dir=sc(1)>=sc(-1)?1:-1;b.dT=60;return b.dir}
-function physics(dt,D0){const cs=M.cos(D0.yaw),sn=M.sin(D0.yaw);
-for(const b of bodies){const x0=b.x,z0=b.z,a0=b.a;
-b.x+=b.vx*dt;b.z+=b.vz*dt;b.a+=b.w*dt;const f=M.exp(-b.mu*dt);b.vx*=f;b.vz*=f;b.w=M.max(-6,M.min(6,b.w*M.exp(-b.mw*dt)));
-const c0=M.cos(a0),s0=M.sin(a0);let blk=0,ov=0,room=MAXC;
-for(let pass=0;pass<3;pass++){const ca=M.cos(b.a),sa=M.sin(b.a);
-for(const [lx,lz] of b.pts){const rx=lx*ca+lz*sa,rz=-lx*sa+lz*ca,qx=x0+lx*c0+lz*s0,qz=z0-lx*s0+lz*c0;let px=b.x+rx,pz=b.z+rz;
-const zl=-3.55+b.r,xl=9.6-b.r;let cz=0,cx=0;
-if(pz<zl){cz=M.min(zl-pz,CAP);if(b.vz<0)b.vz=0;blk=1}
-if(px>xl){cx=-M.min(px-xl,CAP);if(b.vx>0)b.vx=0;blk=1}else if(px<-xl){cx=M.min(-xl-px,CAP);if(b.vx<0)b.vx=0;blk=1}
-if(cz||cx){const m=M.hypot(cx,cz),k=m>room?room/m:1;cx*=k;cz*=k;room=M.max(0,room-m*k);b.x+=cx;b.z+=cz;px+=cx;pz+=cz}
-for(const s of st){let nx,nz,t;
-if(s.hx){const ex=px-s.x,ez=pz-s.z,hx=s.hx+b.r,hz=s.hz+b.r;if(M.abs(ex)>=hx||M.abs(ez)>=hz)continue;
-const oX=M.abs(qx-s.x)>=hx,oZ=M.abs(qz-s.z)>=hz,pxn=hx-M.abs(ex),pzn=hz-M.abs(ez),useX=oX&&!oZ?true:oZ&&!oX?false:pxn<pzn;
-if(useX){nx=M.sign(ex)||1;nz=0;t=pxn}else{nx=0;nz=M.sign(ez)||1;t=pzn}}
-else{const ex=px-s.x,ez=pz-s.z,dd=M.hypot(ex,ez),rr=s.r+b.r;if(dd>=rr)continue;const d0=M.hypot(qx-s.x,qz-s.z);
-if(dd<.4*rr&&d0>1e-3){nx=(qx-s.x)/d0;nz=(qz-s.z)/d0}else if(dd>1e-4){nx=ex/dd;nz=ez/dd}else{nx=1;nz=0}t=rr-(ex*nx+ez*nz)}
-t=M.min(t,CAP,room);if(t>0){const kk=rz*nx-rx*nz,lam=t/(1/b.m+kk*kk/b.I),sx=nx*lam/b.m,sz=nz*lam/b.m;b.x+=sx;b.z+=sz;b.a+=M.max(-.03,M.min(.03,kk*lam/b.I));px+=sx;pz+=sz;blk=1;room=M.max(0,room-t)}
-const vn=b.vx*nx+b.vz*nz;if(vn<0){b.vx-=1.3*vn*nx;b.vz-=1.3*vn*nz;b.w*=.7;const im=-vn*b.m;if(s.k=='org')hv=M.max(hv,M.min(im*.5,.7));if(s.k=='plant')pv=M.max(pv,M.min(im*.2,.2))}}
-if(b.under)continue;
-for(const B of BOXES){if(B[4]&&b.thin)continue;const dx=px-D0.x,dz=pz-D0.z,u=dx*cs-dz*sn-B[0],v=dx*sn+dz*cs-B[2],hx=B[1]+b.r,hz=B[3]+b.r;if(M.abs(u)>=hx||M.abs(v)>=hz)continue;
-const dx0=qx-D0.x,dz0=qz-D0.z,u0=dx0*cs-dz0*sn-B[0],v0=dx0*sn+dz0*cs-B[2],pu=hx-M.abs(u),pw=hz-M.abs(v),eU=M.abs(u0)>=hx,eV=M.abs(v0)>=hz,useU=eU&&!eV?true:eV&&!eU?false:pu<pw;
-let sdu,sdv,nu,nv;
-if(useU){const s=M.sign(u)||1;sdu=s*M.min(pu,CAP,room);sdv=0;nu=s;nv=0;room=M.max(0,room-M.abs(sdu))}
-else{const s=M.sign(v)||1,dvv=M.min(pw,CAP,room),bi=(blk||b.blk>0)?1.5:.6,dir=B[4]?1:((blk||b.blk>0)?pickDir(b):(u<-1.6?-1:1));sdv=s*dvv;sdu=dir*M.min(bi*dvv,LAT);nu=dir*bi;nv=s;room=M.max(0,room-dvv-M.abs(sdu))}
-const ln=M.hypot(nu,nv),wx=(nu*cs+nv*sn)/ln,wz=(-nu*sn+nv*cs)/ln,mx2=sdu*cs+sdv*sn,mz2=-sdu*sn+sdv*cs;b.x+=mx2;b.z+=mz2;px+=mx2;pz+=mz2;
-const rvx=b.vx+b.w*rz-(D0.vx+D0.w*dz),rvz=b.vz-b.w*rx-(D0.vz-D0.w*dx),vn2=rvx*wx+rvz*wz;
-if(vn2<0){const k=rz*wx-rx*wz,j=-vn2*1.05/(1/b.m+k*k/b.I);b.vx+=wx*j/b.m;b.vz+=wz*j/b.m;b.w+=k*j/b.I}
-if(pass==2)ov=1}}}
-b.blk=blk?8:M.max(0,b.blk-1);if(b.dT>0)b.dT--;b.stuck=ov?b.stuck+1:0;
-if(b.stuck>(b.thin?80:40)){if(b.thin)b.under=1;else b.vx=M.max(-1.2,M.min(1.2,b.vx+b.s*1.5*dt))}}}
+/* physics: the diary is a kinematic body that follows its animation curve; loose items are rigid bodies with real collision shapes (desk-physics.js, docs/PHYSICS.md) */
+let pv=0,hv=0,szA=null;   /* pv / hv: how hard the plant and the organizer were hit (leaf and pen rattle) */
+function diaryPose(u){const T1=2.8,S0=szA-.4,v0=2*S0/T1,s=u<T1?v0*u-.5*(v0/T1)*u*u:S0,tn=M.min(u/T1,1),e=u>T1?u-T1:0;
+return{x:1.2+.22*(1-tn)*M.sin(1.9*u+.5)-.1*(1-tn),z:szA-s,yaw:.1*(1-tn)*M.sin(2.4*u)*(1-tn*.3)+.012*M.exp(-e*3)*M.sin(e*7)}}
+const DP=DeskPhysics.create({bodies,statics:st,pose:diaryPose,D:dp0,
+ walls:[{nx:0,nz:1,d:-3.55},{nx:-1,nz:0,d:-9.6},{nx:1,nz:0,d:-9.6}],     /* back edge of the desk, and the two sides of the visible desk area */
+ diary:{hu:W/2,hv:DD/2,lock:{u0:W/2,u1:W/2+.5,hv:.87}},                      /* cover footprint, and the combination lock that sticks out of its right edge */
+ onImpact:(k,j)=>{if(k=='org')hv=M.max(hv,M.min(j*.5,.7));if(k=='plant')pv=M.max(pv,M.min(j*.2,.2))}});
+/* a sheet the diary has slid over: the part under the cover lies flat on the desk and bends down at the cover's lip (no sheet is ever teleported or squashed away) */
+function riddenBy(b){const m=b.mesh,g=m.geometry,P=g.attributes.position,dc=M.cos(D.yaw),ds=M.sin(D.yaw),sm=t=>t*t*(3-2*t);
+const bk=b.x+','+b.z+','+b.a+','+D.x+','+D.z+','+D.yaw;if(bk===b.bk)return;b.bk=bk;   /* nothing moved: nothing to redo */
+if(M.hypot(b.x-D.x,b.z-D.z)>7.5){if(b.bent){b.bent=0;if(b.y0){for(let k=0;k<P.count;k++)P.setY(k,b.y0[k]);P.needsUpdate=true;g.computeVertexNormals()}m.position.y=b.y;m.scale.y=1}return}
+if(g.type=='PlaneGeometry'){if(!b.y0){b.y0=new Float32Array(P.count);for(let k=0;k<P.count;k++)b.y0[k]=P.getY(k)}
+const cs=M.cos(b.a),sn=M.sin(b.a),low=.006+b.y*.15;let any=0;
+for(let k=0;k<P.count;k++){const X=P.getX(k),Z=P.getZ(k),dx=b.x+X*cs+Z*sn-D.x,dz=b.z-X*sn+Z*cs-D.z,d=M.min(W/2-M.abs(dx*dc-dz*ds),DD/2-M.abs(dx*ds+dz*dc)),w=sm(clamp01(1+d/.5));if(w>0)any=1;P.setY(k,b.y0[k]+(low-b.y0[k])*w)}
+if(any||b.bent){P.needsUpdate=true;g.computeVertexNormals();b.bent=any}}
+else{const dx=b.x-D.x,dz=b.z-D.z,d=M.min(W/2-M.abs(dx*dc-dz*ds),DD/2-M.abs(dx*ds+dz*dc)),w=sm(clamp01((d+.3)/.6));b.bent=w>0;m.position.y=b.y+(.012-b.y)*w;m.scale.y=1-.88*w}}
 let AC=null,NB=null,PS='idle',camS=0,camFrom=0,camTo=0,camT0=0,camDur=2.4,LKT0=null,COVT0=null,ARO=0,hov=-1;
 const RAY=new T.Raycaster(),ptr=new T.Vector2(),hn=$('#hint'),hintSet=(txt,on)=>{if(txt)hn.firstChild.textContent=txt;hn.classList.toggle('on',!!on)},lp=new T.Vector3(),ll=new T.Vector3(),clamp01=x=>M.min(1,M.max(0,x));
 function lockPose(){diary.updateMatrixWorld(true);ll.set(W/2+.2,.3,0).applyMatrix4(diary.matrixWorld);const a=innerWidth/innerHeight,d=M.max(1.7,2.1/(1.063*a));lp.copy(ll).add(tmpV.set(d*.95,d*.5,d*.07));ll.y+=.05}
@@ -423,7 +407,7 @@ function openLockView(){PS='toLock';hintSet('',false);camGo(1,2.4);setTimeout(()
 function bump(i,d){if(PS!='lock')return;const w=WH[i];w.val=(w.val+d+10)%10;w.tgt+=d*PI/5;sfx('tick');hintSet('',false);if(WH.map(x=>x.val).join('')==='1104')unlockSeq()}
 function unlockSeq(){PS='unlocking';LKT0=clk.getElapsedTime();setTimeout(()=>sfx('unlock'),520);setTimeout(()=>sfx('clasp'),1150);
 setTimeout(()=>{camGo(0,2.6);PS='toHome'},3300);setTimeout(()=>{PS='opening';COVT0=clk.getElapsedTime();sfx('cover');setTimeout(()=>sfx('paper'),2300)},6000);setTimeout(()=>{PS='done'},9000)}
-const clk=new T.Clock(),pD={x:0,z:99,yaw:0};let t0=null,prev=0;
+const clk=new T.Clock();let t0=null,prev=0;
 function loop(){requestAnimationFrame(loop);const t=clk.getElapsedTime(),dt=M.min(t-prev,.05)||.016;prev=t;
 {let kk=clamp01((t-camT0)/camDur),s=camTo==camFrom?camTo:camFrom+(camTo-camFrom)*(kk<.5?4*kk*kk*kk:1-M.pow(-2*kk+2,3)/2);if(camTo!=camFrom&&kk>=1)camFrom=camTo;camS=s;
 if(s>0){lockPose();C.position.lerpVectors(homeP,lp,s);C.position.y+=M.sin(PI*s)*.8;C.lookAt(tmpV.lerpVectors(tgt,ll,s))}else{const zs=zoomS(t);if(zs>0){const dH=homeP.distanceTo(tgt);tmpV.lerpVectors(tgt,OZ.aim,zs);C.position.copy(tmpV).addScaledVector(fbDir,dH*M.pow(OZ.d/dH,zs));C.position.x+=M.sin(t*.25)*.05*(1-zs);C.lookAt(tmpV)}
@@ -434,19 +418,14 @@ ARO+=((PS=='lock'?1:0)-ARO)*M.min(1,dt*5);ARW.visible=ARO>.02;arMat.opacity=.95*
 if(LKT0!==null){const u=t-LKT0,q=clamp01((u-.4)/.35),u2=u-.95;bolt.position.x=.13*q*q*(3-2*q);let al=0;if(u2>0){al=u2<.55?.76*(u2/.55)*(u2/.55):.76-.03*M.exp(-(u2-.55)*7)*M.abs(M.sin((u2-.55)*16))}LK.rotation.z=-al}
 if(COVT0!==null){const u=t-COVT0,K=2.9,s=clamp01(u/K),e=s<.5?4*s*s*s:1-M.pow(-2*s+2,3)/2,f=clamp01((s-.45)/.55),fs=f*f*(3-2*f),st=M.max(0,u-K);covG.rotation.z=e*(PI-.01);covG.position.set(-W/2-.07*fs,.52-.46*fs,0);pgBlk.scale.y=1+.03*M.sin(PI*s)+.02*M.exp(-st*4)*M.sin(st*16)}
 for(let i=0;i<N;i++){dpos[i*3]+=M.sin(t*.3+i)*.0015;dpos[i*3+1]+=M.cos(t*.2+i*1.7)*.0012;dpos[i*3+2]+=.0008}dg.attributes.position.needsUpdate=true;
-if(t0!==null){const u=t-t0,T1=2.8,S0=startZ-.4,v0=2*S0/T1;let s,vz;
-if(u<T1){s=v0*u-.5*(v0/T1)*u*u;vz=-(v0-v0/T1*u)}else{s=S0;vz=0}
-const tn=M.min(u/T1,1),e=u>T1?u-T1:0;
-const z=startZ-s,x=1.2+.22*(1-tn)*M.sin(1.9*u+.5)-.1*(1-tn),yaw=.1*(1-tn)*M.sin(2.4*u)*(1-tn*.3)+.012*M.exp(-e*3)*M.sin(e*7);
-D.vx=(x-pD.x)/dt;D.vz=(z-pD.z)/dt;D.w=(yaw-pD.yaw)/dt;if(pD.z>90){D.vx=D.vz=D.w=0}
-D.x=x;D.z=z;D.yaw=yaw;pD.x=x;pD.z=z;pD.yaw=yaw;
+if(t0!==null){const u=t-t0;if(szA===null)szA=startZ;   /* the start height is fixed once the entrance begins, so resizing the window cannot make the diary jump */
+const q=diaryPose(u),x=q.x,z=q.z,yaw=q.yaw;if(u<12)DP.advance(u);
 diary.position.set(x,.05,z);diary.rotation.y=yaw;dAO.position.set(x,.006,z+.12);dAO.rotation.y=yaw;
-for(let i=0;i<8;i++)physics(dt/8,D);
 const sp=M.abs(D.vz),dp=M.hypot(x+8.6,z+2.2);pv=M.max(pv*.985,sp*M.exp(-dp/5)*.014)}
 const A=pv,Bv=hv;hv*=.975;
 leaves.forEach(l=>{const d=l.userData;l.rotation.x=d.b+M.sin(t*1.1+d.i)*.03+A*M.sin(t*14+d.i*1.3)});
 pens.forEach(g=>{const d=g.userData;g.rotation.x=d.rx+Bv*M.sin(t*22+d.i*2)*.035;g.rotation.z=d.rz+Bv*M.cos(t*19+d.i)*.035});
-for(const b of bodies){b.ut+=(((b.under||b.ub>0)?1:0)-b.ut)*M.min(1,dt*6);b.mesh.position.set(b.x,b.y+(.012-b.y)*b.ut,b.z);if(b.thin)b.mesh.scale.y=1-.88*b.ut;b.mesh.rotation.y=b.a;b.ao.position.set(b.x,.006,b.z);
+for(const b of bodies){b.mesh.position.set(b.x,b.y,b.z);b.mesh.rotation.y=b.a;b.ao.position.set(b.x,.006,b.z);if(b.thin&&t0!==null)riddenBy(b);
 if(b.roll){const ca=M.cos(b.a),sa=M.sin(b.a);b.roll.rotation.x+=(b.vx*sa+b.vz*ca)*dt/.1}}
 clockTick();if(window.DiaryScene&&DiaryScene.pre)DiaryScene.pre(t);R.render(S,C);if(window.DiaryScene&&DiaryScene.frame)DiaryScene.frame()}
 const D=dp0;loop();

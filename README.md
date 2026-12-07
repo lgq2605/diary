@@ -76,5 +76,5 @@ The editor is made of small plain scripts (no build step for the site): `vendor/
 
 ## Files
 `index.html` the site · `manifest.webmanifest` app name, icons, colours, standalone mode · `sw.js` offline cache + automatic updates ·
-`pwa.js` welcome letter, native install, service worker and updates · `editor*.js`, `editor.css`, `fonts.css`, `fonts/`, `vendor/tiptap.js` diary writing editor · `tools/` build tooling for the Tiptap bundle (not used by the site) · `.github/` Pages deploy workflow + safety check · `icons/` 192/512 (+ maskable), Apple and favicon icons ·
+`pwa.js` welcome letter, native install, service worker and updates · `desk-physics.js` the rigid-body physics for the things the diary pushes on its entrance (see [`docs/PHYSICS.md`](docs/PHYSICS.md); tests in `tools/physics-tests/`) · `editor*.js`, `editor.css`, `fonts.css`, `fonts/`, `vendor/tiptap.js` diary writing editor · `tools/` build tooling for the Tiptap bundle (not used by the site) · `.github/` Pages deploy workflow + safety check · `icons/` 192/512 (+ maskable), Apple and favicon icons ·
 `_headers` optional (Netlify/Cloudflare) · `three.min.js`, `fonts/` bundled libraries
