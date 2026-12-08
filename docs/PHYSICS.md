@@ -96,7 +96,28 @@ a sheet with items lying on it; two sheets and two notes; the whole desk; the wh
 - A long rigid item pushed **exactly end-on** (perfectly aligned with the push) between the diary and the back edge cannot turn
   sideways with the finite push the diary is allowed; it stays where it is and the diary overlaps it (limit cases `L1`, `L2` in
   the tests report 0.55 and 0.38). A real stick would buckle or the book would ride up; the engine is 2-D and the diary's path is fixed.
-- Height is not simulated: items stay at their original height, only sheets bend down when ridden over.
+- Height is simulated only for **paper** (next section). Everything else stays at its original height; sheets also bend down when ridden over.
+
+## Paper: things rest on it, and it carries them
+
+Measured before the change: pens, the eraser and the sharpener sank up to 0.116 into the loose sheets (sheets lie at y 0.02-0.11, items at 0),
+a sheet could slide out from under whatever lay on it, a loaded sheet slid exactly as far as an empty one, and each sheet's collision
+outline was 0.05 smaller than its mesh on every side (now 1.25 x 1.75 + radius 0.05 = the 2.6 x 3.6 mesh).
+
+- **Height** (`settle()`): an item's `lift` is the top of the highest sheet under any point of its outline. The sheet edge is a 0.14 ramp, so
+  height changes continuously (no steps, no teleporting). A pen lying across an edge tilts (`pitch`). Sheets stacked on sheets are ordered by `y`.
+- **Carrying** (`carry()`): the topmost sheet under an item's centre is its support. Between them acts Coulomb friction (item `mc`), solved
+  like the other contacts: it sticks while it can and slides when it cannot, and the reaction acts on the sheet (translation and spin).
+  An item on paper no longer feels the desk; a loaded sheet grips the desk harder (its load adds to its weight).
+- **Not blocking**: a sheet is never an obstacle to items. Real paper slides under a pen or an eraser and lifts it onto its surface, so sheet-item
+  contacts stay off. (Fixed objects and the diary still collide with sheets as before.)
+- The page flattens a sheet's mesh around what lies on it (`riddenBy` in `index.html`), so curl and ripples never poke through an item.
+
+Limits: sheets have collision thickness (0.006 top face) but no visible edge thickness; a sheet jerked suddenly by the diary leaves items
+sliding back relative to it (about 0.6-1.0 over 3.8 of travel in the test), which is the friction limit, not a bug; the stack keeps the
+original small y offsets between sheets; physics only runs during the entrance, so there is no interactive pushing.
+
+`node tools/physics-tests/paper-tests.js [path-to-engine]` runs the paper scenarios (run it on the original engine to see the baseline).
 
 ## Testing
 

@@ -158,7 +158,8 @@
       MAXSUB = 400, MARGIN = .05,       /* speculative contact distance */
       BETA = .25, CORR = 1.4,           /* position correction: fraction per sub-step, and its speed limit (never becomes momentum) */
       ITER = 10, RIDE = .06,            /* solver iterations; how deep a squeezed sheet may be pressed into the diary before it is ridden over */
-      VMAX = 9, WMAX = 14, REST_V = 1.2;      /* safety limits (units/s, rad/s) and the closing speed below which a contact does not bounce */
+      VMAX = 9, WMAX = 14, REST_V = 1.2,
+      RAMP = .14, SUPW = .12;           /* paper: how far in from its edge a sheet reaches full height / full friction contact (the edge is a short ramp, never a step) */      /* safety limits (units/s, rad/s) and the closing speed below which a contact does not bounce */
     const dShape = mkShape([[-DV.hu, -DV.hv], [DV.hu, -DV.hv], [DV.hu, DV.hv], [-DV.hu, DV.hv]], 0);
     const lShape = mkShape([[DV.lock.u0, -DV.lock.hv], [DV.lock.u1, -DV.lock.hv], [DV.lock.u1, DV.lock.hv], [DV.lock.u0, DV.lock.hv]], 0);
     const sShapes = statics.map(s => {
@@ -178,7 +179,61 @@
         b.fW = .9 * (b.pen ? .3 : mu) * G / M.max(.15, M.sqrt(b.I / b.m));   /* spin deceleration, rad/s^2 */
         b.mc = b.pen ? .15 : .3;                         /* surface-to-surface friction when two items rub */
         b.pvx = b.pvz = b.pw = 0; b.ride = 0;
+        b.hx = b.hy = 0; for (const q of b.pts) { b.hx = M.max(b.hx, M.abs(q[0])); b.hy = M.max(b.hy, M.abs(q[1])) } b.hx += b.r; b.hy += b.r;   /* half size of a sheet's footprint */
+        if (b.stop == null) b.stop = .006;               /* height of the sheet's top face above its own y */
+        b.lift = 0; b.pitch = 0; b.sup = null; b.sw = 0; b.ld = 0;
       });
+    }
+
+    /* ---- paper as a supporting layer: things rest ON a sheet (height), and a sheet carries them by friction ---- */
+    const SM = t => t * t * (3 - 2 * t);
+    function inside(s, px, pz) {                         /* distance of a point inside the sheet's footprint (negative outside) */
+      const c = M.cos(s.a), n = M.sin(s.a), dx = px - s.x, dz = pz - s.z;
+      return M.min(s.hx - M.abs(dx * c - dz * n), s.hy - M.abs(dx * n + dz * c));
+    }
+    function heightAt(b, px, pz) {                       /* top of the highest sheet under the point, above the desk; the edge is a ramp */
+      let best = 0;
+      for (const s of bodies) {
+        if (!s.thin || s === b || (b.thin && !(s.y < b.y))) continue;
+        const d = inside(s, px, pz); if (d <= 0) continue;
+        const t = (s.y + s.stop) * SM(M.min(1, d / RAMP)); if (t > best) best = t;
+      }
+      return best;
+    }
+    function settle() {                                  /* sets b.lift (and a pen's pitch) so that nothing sinks into or hangs above the paper */
+      if (!ready) { setup(); snapshotExemptions(); ready = true }
+      for (const b of bodies) {
+        if (b.thin) continue;
+        const c = M.cos(b.a), n = M.sin(b.a), P = b.pts, L = P.length;
+        const at = q => heightAt(b, b.x + q[0] * c + q[1] * n, b.z - q[0] * n + q[1] * c);
+        let h = 0;
+        for (let i = 0; i < L; i++) { h = M.max(h, at(P[i])); if (i) h = M.max(h, at([(P[i][0] + P[i - 1][0]) / 2, (P[i][1] + P[i - 1][1]) / 2])) }
+        if (b.pen) {
+          const hA = at(P[0]), hB = at(P[L - 1]), len = M.hypot(P[L - 1][0] - P[0][0], P[L - 1][1] - P[0][1]);
+          b.pitch = M.atan2(hB - hA, len); b.lift = M.max((hA + hB) / 2, at([0, 0]));
+        } else { b.lift = h; b.pitch = 0 }
+      }
+    }
+    function supportOf(b) {                              /* the topmost sheet under the item's centre carries it */
+      let top = -1; b.sup = null; b.sw = 0;
+      for (const s of bodies) {
+        if (!s.thin || s === b || (b.thin && !(s.y < b.y))) continue;
+        const d = inside(s, b.x, b.z); if (d <= 0 || s.y <= top) continue;
+        top = s.y; b.sup = s; b.sw = SM(M.min(1, d / SUPW));
+      }
+    }
+    function carry(b, h) {                               /* Coulomb friction between an item and the sheet under it: sticks while it can, slides when it cannot */
+      const s = b.sup, k = b.sw; if (!s || k <= 0) return;
+      const rx = b.x - s.x, rz = b.z - s.z, rvx = b.vx - (s.vx + s.w * rz), rvz = b.vz - (s.vz - s.w * rx), rs = M.hypot(rvx, rvz);
+      if (rs > 1e-9) {
+        const J = M.min(rs / (b.im + s.im), b.mc * G * k * b.m * h), jx = -rvx / rs * J, jz = -rvz / rs * J;
+        b.vx += jx * b.im; b.vz += jz * b.im; s.vx -= jx * s.im; s.vz -= jz * s.im; s.w -= (rz * jx - rx * jz) * s.ii;
+      }
+      const rw = b.w - s.w;
+      if (rw) {
+        const dw = M.max(-1, M.min(1, rw / (M.abs(rw) || 1))) * M.min(M.abs(rw), .9 * b.mc * G * k * h / M.max(.15, M.sqrt(b.I / b.m)));
+        b.w -= dw; s.w += dw * b.I * s.ii;
+      }
     }
     /* things that overlap at the start are lying on top of one another: they ignore each other until they have moved apart */
     function snapshotExemptions() {
@@ -313,17 +368,22 @@
       DK.vx = (p1.x - p0.x) / h; DK.vz = (p1.z - p0.z) / h; DK.w = (p1.yaw - p0.yaw) / h;
       D.x = p0.x; D.z = p0.z; D.yaw = p0.yaw; D.vx = DK.vx; D.vz = DK.vz; D.w = DK.w;
       place(dShape, p0.x, p0.z, p0.yaw); place(lShape, p0.x, p0.z, p0.yaw);
+      for (const b of bodies) { supportOf(b); b.ld = 0 }
+      for (const b of bodies) if (b.sup) b.sup.ld += b.sw * b.m;     /* what a sheet carries presses it onto the desk */
       for (const b of bodies) {                          /* desk friction: Coulomb, so an item stops when it is no longer pushed */
+        const fk = (1 - b.sw) * (1 + b.ld / b.m);       /* an item on paper touches the paper, not the desk; a loaded sheet grips the desk harder */
+        const fS = b.fS * fk, fR = b.fR * fk, fW = b.fW * fk;
         if (b.pen) {
           const ca = M.cos(b.a), sa = M.sin(b.a);
-          const ve = towardZero(b.vx * ca - b.vz * sa, b.fS * h), vp = towardZero(b.vx * sa + b.vz * ca, b.fR * h);
+          const ve = towardZero(b.vx * ca - b.vz * sa, fS * h), vp = towardZero(b.vx * sa + b.vz * ca, fR * h);
           b.vx = ve * ca + vp * sa; b.vz = -ve * sa + vp * ca;
         } else {
           const sp = M.hypot(b.vx, b.vz);
-          if (sp > 0) { const k = M.max(0, sp - b.fS * h) / sp; b.vx *= k; b.vz *= k }
+          if (sp > 0) { const k = M.max(0, sp - fS * h) / sp; b.vx *= k; b.vz *= k }
         }
-        b.w = towardZero(b.w, b.fW * h); b.pvx = b.pvz = b.pw = 0;
+        b.w = towardZero(b.w, fW * h); b.pvx = b.pvz = b.pw = 0;
       }
+      for (const b of bodies) carry(b, h);
       build();
       for (const c of cons) prep(c, h);
       capDiary();
@@ -358,7 +418,7 @@
       for (let k = 0; k < n; k++) substep(uNow + k * h, h);
       uNow = u1; const e = pose(u1); D.x = e.x; D.z = e.z; D.yaw = e.yaw;
     }
-    return { advance, reset, exempt, shapes: { dShape, lShape } };
+    return { advance, reset, settle, exempt, shapes: { dShape, lShape } };
   }
   const api = { create, collide, mkShape, place, hullOf, _MF: MF };
   if (typeof module === 'object' && module.exports) module.exports = api; else root.DeskPhysics = api;

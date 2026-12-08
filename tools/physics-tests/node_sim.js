@@ -1,5 +1,5 @@
 const DP=require('../../desk-physics.js');
-const SC=require('/home/claude/scene.json');
+const SC=require('./scene.json');
 function makeSim(opt={}){
   const startZ=opt.startZ||7.863513513513514;
   const bodies=SC.bodies.map(b=>({thin:b.thin?1:0,pen:b.pen?1:0,x:b.x,z:b.z,a:b.a,vx:0,vz:0,w:0,pts:b.pts,r:b.r,m:b.m,mu:b.mu,mw:b.mw,I:b.I,y:b.y,i:b.i}));

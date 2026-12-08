@@ -14,6 +14,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Diary">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<script>try{if(localStorage.getItem('diary-theme')==='night')document.documentElement.dataset.theme='night'}catch(e){}</script>
 <style>
 *{box-sizing:border-box;margin:0}
 html,body{height:100%;background:#2a1a10;overflow:hidden}
@@ -21,6 +22,29 @@ html,body{height:100%;background:#2a1a10;overflow:hidden}
 canvas{display:block;width:100%;height:100%}
 #glow{position:absolute;inset:0;pointer-events:none;mix-blend-mode:screen;background:radial-gradient(ellipse 75% 34% at 50% -4%,#fff 0,rgba(255,244,214,.85) 38%,rgba(255,214,140,.28) 64%,transparent 82%),radial-gradient(ellipse 120% 90% at 50% 45%,transparent 55%,rgba(30,12,0,.35))}
 #app{cursor:pointer}.go{cursor:default}
+/* Day / Night */
+#glowN{position:absolute;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse 48% 26% at 68% -5%,rgba(196,212,255,.34),rgba(150,175,235,.1) 58%,transparent 80%),radial-gradient(ellipse 125% 95% at 50% 45%,transparent 52%,rgba(5,7,20,.46))}
+#mode{position:fixed;left:max(14px,env(safe-area-inset-left));bottom:max(14px,calc(env(safe-area-inset-bottom) + 10px));z-index:70;width:38px;height:38px;padding:0;display:grid;place-items:center;border-radius:50%;cursor:pointer;color:#6b4528;
+ background:linear-gradient(#fdf7e8,#f1e3c3);border:1px solid rgba(139,107,66,.55);box-shadow:0 6px 18px rgba(36,18,6,.38),inset 0 1px 0 rgba(255,255,255,.7);opacity:.88;-webkit-tap-highlight-color:transparent;
+ transition:opacity .3s,background .8s,color .8s,border-color .8s,box-shadow .8s}
+#mode:hover{opacity:1}#mode:focus-visible{outline:2px solid rgba(142,42,67,.55);outline-offset:3px}
+#mode svg{grid-area:1/1;width:19px;height:19px;transition:opacity .6s ease,transform .8s cubic-bezier(.2,.8,.2,1)}
+#mode .i-moon{opacity:0;transform:rotate(60deg) scale(.55)}
+html[data-theme=night] #mode .i-sun{opacity:0;transform:rotate(-60deg) scale(.55)}html[data-theme=night] #mode .i-moon{opacity:1;transform:none}
+html[data-theme=night] #mode{color:#e6d6b4;background:linear-gradient(#3b3532,#292422);border-color:rgba(214,184,130,.38);box-shadow:0 6px 18px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,235,200,.12)}
+html[data-theme=night] .ed-btn,html[data-theme=night] .ed-nav,html[data-theme=night] .ed-tb{color:#e6d6b4;background:linear-gradient(#3b3532,#292422);border-color:rgba(214,184,130,.34);box-shadow:0 8px 22px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,235,200,.1)}
+html[data-theme=night] .ed-btn[aria-pressed="true"]{color:#fff1da;background:linear-gradient(#8e3a4e,#6f2b3d);box-shadow:0 6px 16px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18)}
+html[data-theme=night] .ed-pgind b{color:#f3e4c4}
+html[data-theme=night] .ed-sep,html[data-theme=night] .ed-g+.ed-g::before{background:rgba(214,184,130,.26)}
+html[data-theme=night] .ed-b:hover,html[data-theme=night] .ed-o:hover{background:rgba(255,226,170,.1)}
+html[data-theme=night] .ed-pop{color:#e6d6b4;background:linear-gradient(#3b3532,#2b2623);border-color:rgba(214,184,130,.34);box-shadow:0 12px 28px rgba(0,0,0,.55)}
+html[data-theme=night] .ed-o.is-on{color:#f0b3c0;background:rgba(240,150,170,.14)}
+html[data-theme=night] .ed-sl{color:#e6d6b4;border-color:rgba(214,184,130,.32)}html[data-theme=night] .ed-sr{border-top-color:rgba(214,184,130,.22)}
+html[data-theme=night] .ed-s{border-color:rgba(255,235,200,.3)}html[data-theme=night] .ed-s.is-on{box-shadow:0 0 0 2px #2b2623,0 0 0 3.5px #f0b3c0}
+html[data-theme=night] .ed-dot{background:#f0b3c0}
+html[data-theme=night] .w-card{background:linear-gradient(160deg,#ebdfc4,#e0d0ae 70%,#d8c59f);box-shadow:0 26px 70px rgba(0,0,0,.6)}
+html[data-theme=night] #start,html[data-theme=night] #hint{color:#f3e9d2;text-shadow:0 0 14px rgba(170,195,255,.75),0 2px 10px rgba(5,8,25,.8)}
+@media (prefers-reduced-motion:reduce){#mode svg{transition:opacity .2s}}
 #start{position:absolute;left:0;right:0;top:70%;text-align:center;pointer-events:none;transition:opacity .9s ease;font:italic 600 clamp(1.6rem,4.6vw,2.6rem) 'Cormorant Garamond',Georgia,serif;color:#fffaf0;letter-spacing:.05em;text-shadow:0 0 14px rgba(255,214,140,.9),0 2px 10px rgba(60,30,5,.65)}
 #start span{display:inline-block;animation:blink 3.8s ease-in-out infinite}@keyframes blink{0%,100%{opacity:.2}50%{opacity:1}}.go #start{opacity:0}
 @media (prefers-reduced-motion:reduce){#start span{animation:none}}
@@ -49,7 +73,7 @@ canvas{display:block;width:100%;height:100%}
 <link rel="stylesheet" href="editor.css">
 </head>
 <body>
-<div id="app"><div id="glow"></div><div id="start"><span>Press to Start</span></div><div id="hint"><span>Touch the diary</span></div></div>
+<div id="app"><div id="glow"></div><div id="glowN"></div><div id="start"><span>Press to Start</span></div><div id="hint"><span>Touch the diary</span></div></div>
 <div id="welcome" role="dialog" aria-modal="true" aria-labelledby="w-title" aria-describedby="w-desc" aria-hidden="true">
 <div class="w-card">
 <svg class="w-flourish" viewBox="0 0 200 40" fill="none" stroke="#8e2a43" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 24C38 6 66 38 98 22" opacity=".7"/><path d="M192 24C162 6 134 38 102 22" opacity=".7"/><path d="M100 32C85 22 89 12 96 14.5 99 15.5 100 19 100 19 100 19 101 15.5 104 14.5 111 12 115 22 100 32Z" fill="#8e2a43" stroke="none"/></svg>
@@ -59,6 +83,7 @@ canvas{display:block;width:100%;height:100%}
 <button id="w-install" class="w-secondary" type="button" hidden>Install as an App</button>
 </div>
 </div>
+<button id="mode" type="button" aria-pressed="false" aria-label="Switch to night mode" title="Day / Night"><svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.4M12 19v2.4M2.6 12H5M19 12h2.4M5.3 5.3 7 7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7"/></svg><svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.6A8.3 8.3 0 0 1 9.4 4a8.3 8.3 0 1 0 10.6 10.6z"/></svg></button>
 <script src="pwa.js" defer></script>
 <script src="vendor/tiptap.js" defer></script>
 <script src="editor-doc.js" defer></script>
@@ -87,7 +112,7 @@ const add=(o,p)=>{(p||S).add(o);return o};
 const sun=new T.DirectionalLight(0xffdf9c,6.5);sun.position.set(5,4,-9.5);sun.target.position.set(0,0,.5);
 sun.castShadow=true;const mob=innerWidth<800;sun.shadow.mapSize.set(mob?2048:4096,mob?2048:4096);
 Object.assign(sun.shadow.camera,{left:-17,right:17,top:17,bottom:-17,near:1,far:50});sun.shadow.bias=-.0004;sun.shadow.normalBias=.03;
-S.add(sun,sun.target,new T.HemisphereLight(0xfff0d8,0x8a5a30,.55));
+const hemi=new T.HemisphereLight(0xfff0d8,0x8a5a30,.55);S.add(sun,sun.target,hemi);
 const fill=new T.DirectionalLight(0xffd9a0,.35);fill.position.set(-3,6,6);S.add(fill);
 let env=null;try{const pm=new T.PMREMGenerator(R),es=new T.Scene();es.background=new T.Color(0xffe6bd);const wp=new T.Mesh(new T.PlaneGeometry(40,14),new T.MeshBasicMaterial({color:0xfffbf0}));wp.position.set(0,6,-20);es.add(wp);const fl=new T.Mesh(new T.PlaneGeometry(60,60),new T.MeshBasicMaterial({color:0x9a6a3c}));fl.rotation.x=-PI/2;fl.position.y=-6;es.add(fl);env=pm.fromScene(es,.03).texture}catch(e){}
 
@@ -213,7 +238,7 @@ g.font="italic 26px 'Great Vibes',cursive";g.fillStyle='#26356b';g.fillText(['No
 function snTex(c){const t=cvs(64,64),g=t.getContext('2d');g.fillStyle='#'+c.toString(16).padStart(6,'0');g.fillRect(0,0,64,64);g.fillStyle='rgba(0,0,0,.07)';g.fillRect(0,0,64,8);g.strokeStyle='rgba(50,60,110,.8)';g.lineWidth=1.5;for(let y=22;y<60;y+=10){g.beginPath();g.moveTo(8,y);for(let x=8;x<8+rnd()*40+10;x+=3)g.lineTo(x,y+M.sin(x*1.3)*2);g.stroke()}return tex(t)}
 const pgS=std({map:tex((()=>{const c=cvs(8,64),g=c.getContext('2d');g.fillStyle='#f3ead6';g.fillRect(0,0,8,64);for(let y=0;y<64;y+=2){g.fillStyle='rgba(150,130,100,.4)';g.fillRect(0,y,8,1)}return c})()),roughness:.9}),pgT=std({color:0xf4ecd8,roughness:.9}),gold=std({color:0xd8b060,metalness:.8,roughness:.35,envMap:env});
 function paper(x,z,a,i){const g=new T.PlaneGeometry(2.6,3.6,8,12).rotateX(-PI/2),p=g.attributes.position;for(let k=0;k<p.count;k++){const X=p.getX(k),Z=p.getZ(k),d=M.hypot(X-1.3,Z-1.8),cr=M.abs(Z-.5*X-.3);p.setY(k,.015*M.sin(X*2.1+Z*1.7+i*3)+.01*X*X+.2*M.pow(M.max(0,1-d/1.1),2)+.03*M.max(0,1-cr/.25))}g.computeVertexNormals();
-dyn(new T.Mesh(g,std({map:pTex(['#fbf8ef','#f4ecd6','#eef2f6','#fff3e2'][i%4],i+1),side:T.DoubleSide,roughness:.9})),x,z,a,[[-1.2,-1.7],[1.2,-1.7],[1.2,1.7],[-1.2,1.7],[0,-1.7],[0,1.7],[-1.2,0],[1.2,0],[0,0]],.05,.25,4.2,3.5,1.5,.02+i*.03).thin=1}
+dyn(new T.Mesh(g,std({map:pTex(['#fbf8ef','#f4ecd6','#eef2f6','#fff3e2'][i%4],i+1),side:T.DoubleSide,roughness:.9})),x,z,a,[[-1.25,-1.75],[1.25,-1.75],[1.25,1.75],[-1.25,1.75],[0,-1.75],[0,1.75],[-1.25,0],[1.25,0],[0,0]],.05,.25,4.2,3.5,1.5,.02+i*.03).thin=1}
 paper(1.1,3.0,.35,0);paper(-1.1,1.7,-.25,1);paper(-.2,2.0,.1,2);paper(2.9,1.3,.6,3);
 const metalM=std({color:0xc9ccd2,metalness:.9,roughness:.25,envMap:env}),pinkM=std({color:0xf0a0b0,roughness:.8}),woodM=std({color:0xf1d2a0,roughness:.7}),leadM=std({color:0x2c2824}),dkM=std({color:0x20242c,roughness:.4});
 function pen(x,z,a,L,c,hex){const g=new T.Group(),rg=new T.Group(),r=hex?.09:.07;g.add(rg);rg.position.y=r;
@@ -224,8 +249,8 @@ const b=dyn(g,x,z,a,[[-L/2,0],[0,0],[L/2,0]],r+.02,.15,.9,2.4,L/2,0,rg);b.pen=1}
 pen(-.5,3.6,.6,2.9,0x3b4a6b,0);pen(.9,2.0,-.9,2.5,0xf6d36a,1);pen(-1.8,1.8,1.9,2.6,0xe86a7e,1);pen(2.4,2.4,.3,2.2,0x2f3a52,0);
 const er=new T.Group();mx(er,BG(.8,.28,.45),std({color:0xf7f3ea,roughness:.9}),0,.14,0);mx(er,BG(.45,.3,.47),std({color:0x4a6fc4,roughness:.9}),.15,.15,0);dyn(er,.9,4,.4,[[-.3,0],[.3,0]],.2,.15,5,6,.4,0);
 const sp=new T.Group();mx(sp,BG(.6,.28,.4),std({color:0xd94f4f,roughness:.4}),0,.14,0);dyn(sp,-1.2,3.4,.7,[[0,0]],.28,.12,5,6,.3,0);
-[[0xffe27a,1.1,2.4,.2],[0xffb3c7,1.4,2.2,-.15]].forEach(([c,x,z,a],i)=>{dyn(new T.Mesh(BG(1.1,.03,1.1),std({map:snTex(c),roughness:.9})),x,z,a,[[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5],[0,0]],.05,.05,6,6,.6,.016+i*.02).thin=1});
-dyn(new T.Mesh(new T.TorusGeometry(.2,.022,6,14).rotateX(-PI/2).scale(.55,1,1),std({color:0xc8ccd2,metalness:.8,roughness:.3})),-.3,4.0,.8,[[0,0]],.22,.03,6,6,.2,.04);
+[[0xffe27a,1.1,2.4,.2],[0xffb3c7,1.4,2.2,-.15]].forEach(([c,x,z,a],i)=>{const b=dyn(new T.Mesh(BG(1.1,.03,1.1),std({map:snTex(c),roughness:.9})),x,z,a,[[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5],[0,0]],.05,.05,6,6,.6,.016+i*.02);b.thin=1;b.stop=.015});
+dyn(new T.Mesh(new T.TorusGeometry(.2,.022,6,14).rotateX(-PI/2).scale(.55,1,1),std({color:0xc8ccd2,metalness:.8,roughness:.3})),-.3,4.0,.8,[[0,0]],.22,.03,6,6,.2,.022);
 
 /* more desk life: open book, organizer, notebooks, phone, ruler, glasses, scattered stationery */
 const ph=new T.Group(),pb=std({color:0x15171d,metalness:.6,roughness:.3});mx(ph,BG(.9,.09,1.8),[pb,pb,std({color:0x10131f,roughness:.08,metalness:.4,emissive:0x16213a,emissiveIntensity:.5}),pb,pb,pb],0,.045,0);
@@ -373,6 +398,46 @@ dg.setAttribute('position',new T.BufferAttribute(dpos,3));
 const dc=cvs(32,32),dgx=dc.getContext('2d'),dr=dgx.createRadialGradient(16,16,0,16,16,16);dr.addColorStop(0,'rgba(255,240,190,1)');dr.addColorStop(1,'rgba(255,220,140,0)');dgx.fillStyle=dr;dgx.fillRect(0,0,32,32);
 const dust=add(new T.Points(dg,new T.PointsMaterial({size:.14,map:new T.CanvasTexture(dc),transparent:true,opacity:.75,depthWrite:false,blending:T.AdditiveBlending})));dust.userData.ns=1;
 
+/* ===== Day / Night =====
+   Same scene, same objects: only light colours/intensities, the exterior behind the glass, exposure and a few materials change. Day values are read from the
+   objects as built (so Day Mode is untouched); Night values are blended in with one eased number, nt (0 = day, 1 = night). No light or shadow is added. */
+const DAY={sunC:sun.color.clone(),sunI:sun.intensity,sunP:sun.position.clone(),hS:hemi.color.clone(),hG:hemi.groundColor.clone(),hI:hemi.intensity,fC:fill.color.clone(),fI:fill.intensity,exp:R.toneMappingExposure,bg:S.background.clone()};
+const NIT={sunC:new T.Color(0xaec2f5),sunI:.85,sunP:new T.Vector3(3.4,5.6,-9.5),hS:new T.Color(0x3f4f88),hG:new T.Color(0x2e2520),hI:.44,fC:new T.Color(0xffb878),fI:.34,exp:1.05,bg:new T.Color(0x0d111e)};
+const skyT=(()=>{const W2=2048,H2=716,c=cvs(W2,H2),g=c.getContext('2d'),q=g.createLinearGradient(0,0,0,H2);   /* 20 x 7 units of sky, seen through the four panes */
+q.addColorStop(0,'#0b1431');q.addColorStop(.55,'#16254f');q.addColorStop(.8,'#2a3b68');q.addColorStop(1,'#3b4a74');g.fillStyle=q;g.fillRect(0,0,W2,H2);
+const mx2=1398,my2=286,mr=58;   /* the moon sits in the upper-right pane */
+for(let i=0;i<520;i++){const x=rnd()*W2,y=rnd()*H2*.78,a=(.25+rnd()*.7)*(1-y/(H2*.95)),r=rnd()<.06?1.9:rnd()*1.2+.4;g.fillStyle=`rgba(225,232,255,${a})`;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+let h=g.createRadialGradient(mx2,my2,mr*.8,mx2,my2,mr*7);h.addColorStop(0,'rgba(190,208,255,.5)');h.addColorStop(.25,'rgba(150,175,235,.2)');h.addColorStop(1,'rgba(120,150,220,0)');g.fillStyle=h;g.fillRect(0,0,W2,H2);
+h=g.createRadialGradient(mx2-14,my2-14,2,mx2,my2,mr);h.addColorStop(0,'#fbfcff');h.addColorStop(.7,'#e4eaf9');h.addColorStop(1,'#c2cce6');g.fillStyle=h;g.beginPath();g.arc(mx2,my2,mr,0,7);g.fill();
+g.save();g.beginPath();g.arc(mx2,my2,mr,0,7);g.clip();for(const[dx,dy,r]of[[-18,-8,15],[16,14,19],[-6,26,10],[24,-20,9],[-28,18,8]]){g.fillStyle='rgba(120,135,175,.22)';g.beginPath();g.arc(mx2+dx,my2+dy,r,0,7);g.fill()}g.restore();
+g.fillStyle='rgba(18,26,52,.82)';g.beginPath();g.moveTo(0,H2);for(let x=0;x<=W2;x+=16)g.lineTo(x,H2*.8-M.sin(x*.004+1)*26-M.sin(x*.013)*9);g.lineTo(W2,H2);g.fill();   /* far hills */
+g.fillStyle='#0c1228';g.beginPath();g.moveTo(0,H2);let x=0;g.lineTo(0,H2*.9);while(x<W2){const w=34+rnd()*70,hh=H2*.86-rnd()*50;g.lineTo(x,hh);g.lineTo(x+w,hh);x+=w}g.lineTo(W2,H2);g.fill();   /* rooftops */
+for(let i=0;i<26;i++){g.fillStyle=`rgba(255,${196+rnd()*30|0},120,${.35+rnd()*.5})`;g.fillRect(rnd()*W2,H2*.89+rnd()*H2*.08,5,6)}
+return tex(c)})();
+const skyM=new T.MeshBasicMaterial({map:skyT,transparent:true,opacity:0,toneMapped:false,depthWrite:false}),sky=add(new T.Mesh(new T.PlaneGeometry(20,7),skyM));sky.position.set(0,1.6,-4.2);sky.userData.ns=1;sky.renderOrder=-1;   /* drawn before the glass pane (which writes depth) */
+const glM=gl.material,glN=new T.Color(0x141d3a),glowD=$('#glow'),glowN=$('#glowN'),modeB=$('#mode'),dustM=dust.material,dustD=dustM.opacity;
+const envM=[];S.traverse(o=>{const m=o.material;if(m)(Array.isArray(m)?m:[m]).forEach(q=>{if(q.envMap&&q.envMap===env&&!envM.some(e=>e.m===q))envM.push({m:q,i:q.envMapIntensity})})});   /* metals: their reflections follow the light */
+let paperM=null,nt=0,ntTarget=0;const lerpC=(o,a,b,k)=>o.copy(a).lerp(b,k),ease=t=>t*t*(3-2*t);
+function paperList(){if(paperM)return paperM;paperM=[];const seen=new Set(),add1=m=>{if(m&&!seen.has(m)&&m.map&&m.isMeshStandardMaterial){seen.add(m);paperM.push(m);m.emissiveMap=m.map;m.emissive.setRGB(0,0,0);m.needsUpdate=true}};
+[pgS,pgT,paper2].forEach(add1);diary.traverse(o=>{const m=o.material;if(m)(Array.isArray(m)?m:[m]).forEach(q=>{if(q.isMeshStandardMaterial&&q.map&&!q.metalness&&q.roughness>=.88&&q.color.r>.85)add1(q)})});return paperM}
+function applyTheme(){const k=ease(nt);
+lerpC(sun.color,DAY.sunC,NIT.sunC,k);sun.intensity=DAY.sunI+(NIT.sunI-DAY.sunI)*k;sun.position.lerpVectors(DAY.sunP,NIT.sunP,k);
+lerpC(hemi.color,DAY.hS,NIT.hS,k);lerpC(hemi.groundColor,DAY.hG,NIT.hG,k);hemi.intensity=DAY.hI+(NIT.hI-DAY.hI)*k;
+lerpC(fill.color,DAY.fC,NIT.fC,k);fill.intensity=DAY.fI+(NIT.fI-DAY.fI)*k;R.toneMappingExposure=DAY.exp+(NIT.exp-DAY.exp)*k;S.background.copy(DAY.bg).lerp(NIT.bg,k);
+skyM.opacity=k;sky.visible=k>.002;glM.color.setRGB(1,1,1).lerp(glN,k);   /* the backdrop above/around the window goes dark too */
+glowD.style.opacity=1-k;glowN.style.opacity=k;
+dustM.opacity=dustD*(1-.55*k);dustM.color.setRGB(1-.4*k,1-.28*k,1);
+lb.emissive.setRGB(1,.7,.38).multiplyScalar(.5*k);                       /* the desk lamp's shade glows softly */
+for(const e of envM)e.m.envMapIntensity=e.i*(1-.6*k);
+const pm=paperList(),pk=k*.9;for(const m of pm)m.emissive.setRGB(.36*pk,.31*pk,.22*pk);   /* the diary's own paper stays an easy-to-read warm ivory */}
+let thT=performance.now();
+function themeTick(){const n=performance.now(),dt=M.min((n-thT)/1000,.5);thT=n;if(ntTarget===nt)return;nt+=M.sign(ntTarget-nt)*M.min(M.abs(ntTarget-nt),dt/1.7);applyTheme()}   /* real time: ~1.7 s at any frame rate */
+function setTheme(night,instant){ntTarget=night?1:0;if(instant)nt=ntTarget;const d=document.documentElement;if(night)d.dataset.theme='night';else delete d.dataset.theme;
+modeB.setAttribute('aria-pressed',night?'true':'false');modeB.setAttribute('aria-label',night?'Switch to day mode':'Switch to night mode');try{localStorage.setItem('diary-theme',night?'night':'day')}catch(e){}if(instant)applyTheme()}
+modeB.addEventListener('click',()=>setTheme(ntTarget<.5));
+window.DiaryTheme={refresh(){paperM=null;applyTheme()},get night(){return ntTarget===1}};
+{let sv=null;try{sv=localStorage.getItem('diary-theme')}catch(e){}nt=ntTarget=sv==='night'?1:0;modeB.setAttribute('aria-pressed',nt?'true':'false');if(nt)modeB.setAttribute('aria-label','Switch to day mode');if(nt)applyTheme()}
+
 /* physics: the diary is a kinematic body that follows its animation curve; loose items are rigid bodies with real collision shapes (desk-physics.js, docs/PHYSICS.md) */
 let pv=0,hv=0,szA=null;   /* pv / hv: how hard the plant and the organizer were hit (leaf and pen rattle) */
 function diaryPose(u){const T1=2.8,S0=szA-.4,v0=2*S0/T1,s=u<T1?v0*u-.5*(v0/T1)*u*u:S0,tn=M.min(u/T1,1),e=u>T1?u-T1:0;
@@ -383,17 +448,21 @@ const DP=DeskPhysics.create({bodies,statics:st,pose:diaryPose,D:dp0,
  onImpact:(k,j)=>{if(k=='org')hv=M.max(hv,M.min(j*.5,.7));if(k=='plant')pv=M.max(pv,M.min(j*.2,.2))}});
 /* a sheet the diary has slid over: the part under the cover lies flat on the desk and bends down at the cover's lip (no sheet is ever teleported or squashed away) */
 function riddenBy(b){const m=b.mesh,g=m.geometry,P=g.attributes.position,dc=M.cos(D.yaw),ds=M.sin(D.yaw),sm=t=>t*t*(3-2*t);
-const bk=b.x+','+b.z+','+b.a+','+D.x+','+D.z+','+D.yaw;if(bk===b.bk)return;b.bk=bk;   /* nothing moved: nothing to redo */
-if(M.hypot(b.x-D.x,b.z-D.z)>7.5){if(b.bent){b.bent=0;if(b.y0){for(let k=0;k<P.count;k++)P.setY(k,b.y0[k]);P.needsUpdate=true;g.computeVertexNormals()}m.position.y=b.y;m.scale.y=1}return}
+const L=bodies.filter(o=>o.sup===b&&o.lift>.002&&o.sw>0),near=M.hypot(b.x-D.x,b.z-D.z)<=7.5;
+const bk=b.x+','+b.z+','+b.a+','+D.x+','+D.z+','+D.yaw+'|'+L.map(o=>o.x+','+o.z+','+o.a).join(';');if(bk===b.bk)return;b.bk=bk;   /* nothing moved: nothing to redo */
+if(!near&&!L.length){if(b.bent){b.bent=0;if(b.y0){for(let k=0;k<P.count;k++)P.setY(k,b.y0[k]);P.needsUpdate=true;g.computeVertexNormals()}m.position.y=b.y;m.scale.y=1}return}
 if(g.type=='PlaneGeometry'){if(!b.y0){b.y0=new Float32Array(P.count);for(let k=0;k<P.count;k++)b.y0[k]=P.getY(k)}
 const cs=M.cos(b.a),sn=M.sin(b.a),low=.006+b.y*.15;let any=0;
-for(let k=0;k<P.count;k++){const X=P.getX(k),Z=P.getZ(k),dx=b.x+X*cs+Z*sn-D.x,dz=b.z-X*sn+Z*cs-D.z,d=M.min(W/2-M.abs(dx*dc-dz*ds),DD/2-M.abs(dx*ds+dz*dc)),w=sm(clamp01(1+d/.5));if(w>0)any=1;P.setY(k,b.y0[k]+(low-b.y0[k])*w)}
+/* what lies on this sheet presses it flat around its footprint (corner curl, ripples), blending back out over ~0.35 units */
+const Q=[];for(const o of L){const c=M.cos(o.a),n=M.sin(o.a),pp=o.pts.concat([[0,0]]);for(let i=0;i<pp.length;i++){Q.push([o.x+pp[i][0]*c+pp[i][1]*n,o.z-pp[i][0]*n+pp[i][1]*c]);if(i&&i<o.pts.length)Q.push([o.x+(pp[i][0]+pp[i-1][0])/2*c+(pp[i][1]+pp[i-1][1])/2*n,o.z-(pp[i][0]+pp[i-1][0])/2*n+(pp[i][1]+pp[i-1][1])/2*c])}}
+for(let k=0;k<P.count;k++){const X=P.getX(k),Z=P.getZ(k),wx=b.x+X*cs+Z*sn,wz=b.z-X*sn+Z*cs,dx=wx-D.x,dz=wz-D.z,d=M.min(W/2-M.abs(dx*dc-dz*ds),DD/2-M.abs(dx*ds+dz*dc)),w=near?sm(clamp01(1+d/.5)):0;if(w>0)any=1;
+let y=b.y0[k]+(low-b.y0[k])*w,wl=0;for(const q of Q){const e=M.hypot(wx-q[0],wz-q[1]);wl=M.max(wl,sm(clamp01(1.6-e/.3)))}if(wl>0){any=1;y+=(b.stop-y)*wl}P.setY(k,y)}
 if(any||b.bent){P.needsUpdate=true;g.computeVertexNormals();b.bent=any}}
-else{const dx=b.x-D.x,dz=b.z-D.z,d=M.min(W/2-M.abs(dx*dc-dz*ds),DD/2-M.abs(dx*ds+dz*dc)),w=sm(clamp01((d+.3)/.6));b.bent=w>0;m.position.y=b.y+(.012-b.y)*w;m.scale.y=1-.88*w}}
+else if(near){const dx=b.x-D.x,dz=b.z-D.z,d=M.min(W/2-M.abs(dx*dc-dz*ds),DD/2-M.abs(dx*ds+dz*dc)),w=sm(clamp01((d+.3)/.6));b.bent=w>0;m.position.y=b.y+(.012-b.y)*w;m.scale.y=1-.88*w}}
 let AC=null,NB=null,PS='idle',camS=0,camFrom=0,camTo=0,camT0=0,camDur=2.4,LKT0=null,COVT0=null,ARO=0,hov=-1;
 const RAY=new T.Raycaster(),ptr=new T.Vector2(),hn=$('#hint'),hintSet=(txt,on)=>{if(txt)hn.firstChild.textContent=txt;hn.classList.toggle('on',!!on)},lp=new T.Vector3(),ll=new T.Vector3(),clamp01=x=>M.min(1,M.max(0,x));
 function lockPose(){diary.updateMatrixWorld(true);ll.set(W/2+.2,.3,0).applyMatrix4(diary.matrixWorld);const a=innerWidth/innerHeight,d=M.max(1.7,2.1/(1.063*a));lp.copy(ll).add(tmpV.set(d*.95,d*.5,d*.07));ll.y+=.05}
-function camGo(to,dur){camFrom=camS;camTo=to;camT0=clk.getElapsedTime();camDur=dur}
+function camGo(to,dur){camFrom=camS;camTo=to;camT0=now();camDur=dur}
 function sfx(kind){if(!AC)return;try{if(!NB){NB=AC.createBuffer(1,AC.sampleRate*.8,AC.sampleRate);const d=NB.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=rnd()*2-1}
 const t=AC.currentTime,m=AC.createGain();m.gain.value=.5;m.connect(AC.destination);
 const nz=(at,dur,f,q,g,type)=>{const s=AC.createBufferSource(),b=AC.createBiquadFilter(),e=AC.createGain();s.buffer=NB;b.type=type||'bandpass';b.frequency.value=f;b.Q.value=q;e.gain.setValueAtTime(g,t+at);e.gain.exponentialRampToValueAtTime(.0001,t+at+dur);s.connect(b);b.connect(e);e.connect(m);s.start(t+at,0,dur+.05)};
@@ -405,10 +474,11 @@ else if(kind=='cover'){nz(0,.5,200,.7,.3,'lowpass');nz(.05,.7,420,2,.1);tn(.55,.
 else if(kind=='paper'){nz(0,.5,2800,.8,.14,'highpass')}}catch(e){}}
 function openLockView(){PS='toLock';hintSet('',false);camGo(1,2.4);setTimeout(()=>{PS='lock';hintSet('Turn the wheels',true)},2500)}
 function bump(i,d){if(PS!='lock')return;const w=WH[i];w.val=(w.val+d+10)%10;w.tgt+=d*PI/5;sfx('tick');hintSet('',false);if(WH.map(x=>x.val).join('')==='1104')unlockSeq()}
-function unlockSeq(){PS='unlocking';LKT0=clk.getElapsedTime();setTimeout(()=>sfx('unlock'),520);setTimeout(()=>sfx('clasp'),1150);
-setTimeout(()=>{camGo(0,2.6);PS='toHome'},3300);setTimeout(()=>{PS='opening';COVT0=clk.getElapsedTime();sfx('cover');setTimeout(()=>sfx('paper'),2300)},6000);setTimeout(()=>{PS='done'},9000)}
-const clk=new T.Clock();let t0=null,prev=0;
-function loop(){requestAnimationFrame(loop);const t=clk.getElapsedTime(),dt=M.min(t-prev,.05)||.016;prev=t;
+function unlockSeq(){PS='unlocking';LKT0=now();setTimeout(()=>sfx('unlock'),520);setTimeout(()=>sfx('clasp'),1150);
+setTimeout(()=>{camGo(0,2.6);PS='toHome'},3300);setTimeout(()=>{PS='opening';COVT0=now();sfx('cover');setTimeout(()=>sfx('paper'),2300)},6000);setTimeout(()=>{PS='done'},9000)}
+const clk=new T.Clock();let t0=null,prev=0,raf=0,paused=0,hideAt=null;const now=()=>clk.getElapsedTime()-paused;   /* animation time: stops while the tab is hidden */
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(hideAt===null){hideAt=clk.getElapsedTime();cancelAnimationFrame(raf);raf=0}}else if(hideAt!==null){paused+=clk.getElapsedTime()-hideAt;hideAt=null;prev=now();thT=performance.now();if(!raf)raf=requestAnimationFrame(loop)}});
+function loop(){raf=requestAnimationFrame(loop);const t=now(),dt=M.min(t-prev,.05)||.016;prev=t;themeTick();
 {let kk=clamp01((t-camT0)/camDur),s=camTo==camFrom?camTo:camFrom+(camTo-camFrom)*(kk<.5?4*kk*kk*kk:1-M.pow(-2*kk+2,3)/2);if(camTo!=camFrom&&kk>=1)camFrom=camTo;camS=s;
 if(s>0){lockPose();C.position.lerpVectors(homeP,lp,s);C.position.y+=M.sin(PI*s)*.8;C.lookAt(tmpV.lerpVectors(tgt,ll,s))}else{const zs=zoomS(t);if(zs>0){const dH=homeP.distanceTo(tgt);tmpV.lerpVectors(tgt,OZ.aim,zs);C.position.copy(tmpV).addScaledVector(fbDir,dH*M.pow(OZ.d/dH,zs));C.position.x+=M.sin(t*.25)*.05*(1-zs);C.lookAt(tmpV)}
 else{C.position.copy(homeP);C.position.x+=M.sin(t*.25)*.05;C.lookAt(tgt)}}}
@@ -425,7 +495,8 @@ const sp=M.abs(D.vz),dp=M.hypot(x+8.6,z+2.2);pv=M.max(pv*.985,sp*M.exp(-dp/5)*.0
 const A=pv,Bv=hv;hv*=.975;
 leaves.forEach(l=>{const d=l.userData;l.rotation.x=d.b+M.sin(t*1.1+d.i)*.03+A*M.sin(t*14+d.i*1.3)});
 pens.forEach(g=>{const d=g.userData;g.rotation.x=d.rx+Bv*M.sin(t*22+d.i*2)*.035;g.rotation.z=d.rz+Bv*M.cos(t*19+d.i)*.035});
-for(const b of bodies){b.mesh.position.set(b.x,b.y,b.z);b.mesh.rotation.y=b.a;b.ao.position.set(b.x,.006,b.z);if(b.thin&&t0!==null)riddenBy(b);
+DP.settle();   /* things rest on the paper under them: height (and a pen's pitch) follow the sheet, continuously */
+for(const b of bodies){const lf=b.lift||0;b.mesh.position.set(b.x,b.y+lf,b.z);b.mesh.rotation.y=b.a;if(b.pen)b.mesh.rotation.z=b.pitch||0;b.ao.position.set(b.x,.006+lf,b.z);if(b.thin)riddenBy(b);
 if(b.roll){const ca=M.cos(b.a),sa=M.sin(b.a);b.roll.rotation.x+=(b.vx*sa+b.vz*ca)*dt/.1}}
 clockTick();if(window.DiaryScene&&DiaryScene.pre)DiaryScene.pre(t);R.render(S,C);if(window.DiaryScene&&DiaryScene.frame)DiaryScene.frame()}
 const D=dp0;loop();
@@ -443,7 +514,7 @@ const sched=()=>{while(t<A.currentTime+6){const c=ch[i%4];[0,1,2,3,2,1,2,3].forE
 sched();setInterval(sched,1000)}catch(e){}}
 let on=false;window.pwaIsIdle=()=>PS==='idle'&&!(window.PWA&&window.PWA.welcomeOpen);   /* update hook: reloading is free while the start screen is showing */
 const aim=e=>{ptr.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);RAY.setFromCamera(ptr,C)};
-app.addEventListener('click',e=>{if(!on){on=true;PS='anim';app.classList.add('go');music();setTimeout(()=>{t0=clk.getElapsedTime()},600);return}
+app.addEventListener('click',e=>{if(!on){on=true;PS='anim';app.classList.add('go');music();setTimeout(()=>{t0=now()},600);return}
 aim(e);if(PS=='ready'){if(RAY.intersectObject(diary,true).length)openLockView()}else if(PS=='lock'){const q=RAY.intersectObjects(HIT,false)[0];if(q)bump(q.object.userData.i,q.object.userData.d)}});
 app.addEventListener('pointermove',e=>{if(!on)return;aim(e);let c='default';hov=-1;if(PS=='ready'&&RAY.intersectObject(diary,true).length)c='pointer';else if(PS=='lock'){const q=RAY.intersectObjects(HIT,false)[0];if(q){c='pointer';hov=q.object.userData.id}}app.style.cursor=c});
 /* ---- Diary editor bridge (Phase 1) ----

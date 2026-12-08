@@ -74,6 +74,9 @@ The editor is made of small plain scripts (no build step for the site): `vendor/
 **Rebuilding `vendor/tiptap.js`** is only needed to change Tiptap extensions: `cd tools && npm install && npm run build`, then commit the new
 `vendor/tiptap.js` (and keep it listed in `sw.js`). Design notes, measurements and the plan for the next phases are in [`docs/EDITING.md`](docs/EDITING.md).
 
+## Day / Night
+A small sun/moon button (bottom-left) switches the 3D scene between the sunrise and a moonlit night: sky, moon, light colours, exposure, backdrop, lamp glow and the diary paper all change; no light or shadow is added. The choice is saved in `localStorage` (`diary-theme`) and applied before the first paint. Switching never restarts the entrance or the lock; it fades over about 1.7 s. The writing controls (`html[data-theme=night]` rules in `index.html`) switch to warm charcoal while the paper stays ivory.
+
 ## Files
 `index.html` the site · `manifest.webmanifest` app name, icons, colours, standalone mode · `sw.js` offline cache + automatic updates ·
 `pwa.js` welcome letter, native install, service worker and updates · `desk-physics.js` the rigid-body physics for the things the diary pushes on its entrance (see [`docs/PHYSICS.md`](docs/PHYSICS.md); tests in `tools/physics-tests/`) · `editor*.js`, `editor.css`, `fonts.css`, `fonts/`, `vendor/tiptap.js` diary writing editor · `tools/` build tooling for the Tiptap bundle (not used by the site) · `.github/` Pages deploy workflow + safety check · `icons/` 192/512 (+ maskable), Apple and favicon icons ·

@@ -183,6 +183,7 @@
   function init(L) {
     if (!built) build();
     st.L = Math.max(1, L); st.Lr = st.L; st.Ll = 0; leaf.t = tLeaf(st.L); ready = true; applyStacks(); syncTextures();
+    if (window.DiaryTheme) DiaryTheme.refresh();                             // the pages built here follow Day / Night too
     DS.pre = t => {                                                          // runs every frame just before drawing
       pgBlk.scale.y *= rFactor; pgBlk.position.y = BASE + st.Lr * tLeaf(st.L) / 2;
       update(t);
