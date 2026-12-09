@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Postcards</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><b>Postcards</b><a href="#cards">Cards</a><a href="#write">Write</a><a href="about.html">About</a></header>
+<img class="hero" src="assets/hero.svg" alt="A sunset over red hills">
+<main>
+<h1>Postcards from nowhere in particular</h1>
+<p>Small notes, kept in a drawer. This page is an independent website living in its own folder; it only knows its own files.</p>
+<div class="card"><p>Stamps collected this visit: <b id="stamps">0</b> <button id="stamp" type="button">Add a stamp</button></p>
+<p><small id="session">Session: starting…</small></p></div>
+<h2 id="cards">The cards</h2>
+<div id="list"></div>
+<h2 id="write">Leave a note</h2>
+<form id="form" class="card"><label>Your name<input id="name" autocomplete="off"></label><label>Message<textarea id="msg" rows="3"></textarea></label><button>Save note</button></form>
+<ul id="notes"></ul>
+</main>
+<script src="script.js"></script>
+</body></html>

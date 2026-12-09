@@ -9,8 +9,14 @@
      Failed / partial downloads are discarded and the current version keeps working. Offline always works. */
 const PREFIX = 'diary-of-';
 const META = 'diary-of-meta';                       // tiny cache that records which version is active / staged
+/* Website portals: the registry lists the independent websites in Websites/ (docs/PORTALS.md). Their preview pictures are pre-cached with the app so the
+   diary pages look right offline; the websites' own files are cached as they are visited (see siteFetch). A missing registry never breaks the worker. */
+try { importScripts('Websites/registry.js'); } catch (e) { /* no registry: no previews to pre-cache */ }
+const PREVIEWS = [...new Set((self.DiaryWebsiteRegistry || []).map(w => w && w.preview).filter(p => typeof p === 'string' && p && !/^(https?:)?\/\//.test(p)))];
+const SITES = 'portal-websites';                  // runtime cache of the websites' own files; deliberately NOT named diary-of-*, so cleanup() never deletes it
+const SITES_PATH = new URL('./Websites/', self.location.href).pathname;
 const CORE = [
-  './', 'index.html', 'manifest.webmanifest', 'pwa.js', 'desk-physics.js', 'editor.js', 'editor-doc.js', 'diary-store.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'editor.css', 'fonts.css', 'vendor/tiptap.js', 'three.min.js',
+  './', 'index.html', 'manifest.webmanifest', 'pwa.js', 'portal.js', 'portal.css', 'Websites/registry.js', 'desk-physics.js', 'editor.js', 'editor-doc.js', 'diary-store.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'editor.css', 'fonts.css', 'vendor/tiptap.js', 'three.min.js',
   'fonts/cormorant-garamond-latin-600-italic.woff2', 'fonts/great-vibes-latin-400-normal.woff2',
   'fonts/cormorant-garamond-latin-wght-italic.woff2', 'fonts/cormorant-garamond-latin-wght-normal.woff2', 'fonts/cormorant-garamond-vietnamese-wght-italic.woff2', 'fonts/cormorant-garamond-vietnamese-wght-normal.woff2', 'fonts/dancing-script-latin-wght-normal.woff2', 'fonts/dancing-script-vietnamese-wght-normal.woff2', 'fonts/eb-garamond-latin-wght-italic.woff2', 'fonts/eb-garamond-latin-wght-normal.woff2', 'fonts/eb-garamond-vietnamese-wght-italic.woff2', 'fonts/eb-garamond-vietnamese-wght-normal.woff2', 'fonts/great-vibes-vietnamese-400-normal.woff2', 'fonts/nunito-latin-wght-normal.woff2', 'fonts/nunito-vietnamese-wght-normal.woff2', 'fonts/patrick-hand-latin-400-normal.woff2', 'fonts/patrick-hand-vietnamese-400-normal.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-192.png', 'icons/icon-maskable-512.png',
@@ -41,7 +47,7 @@ async function broadcast(msg) {
 /* Download every core file fresh (revalidating with the server). Throws if anything is missing -> nothing is staged. */
 async function fetchAll() {
   const files = [];
-  for (const u of CORE) {
+  for (const u of CORE.concat(PREVIEWS.filter(u => !CORE.includes(u)))) {
     const res = await fetch(new Request(u, { cache: 'no-cache' }));
     if (!res || !res.ok) throw new Error('Could not fetch ' + u);
     files.push({ u, res, hash: await sha(await res.clone().arrayBuffer()) });
@@ -110,18 +116,34 @@ self.addEventListener('message', event => {
   })());
 });
 
+/* An independent website (Websites/<folder>/...): network first, with a copy kept for offline. It must NEVER get the diary's own index.html — an iframe
+   navigation is a 'navigate' request too, so without this branch every website would show the diary inside itself. */
+async function siteFetch(req) {
+  const cache = await caches.open(SITES);
+  try {
+    const res = await fetch(req);
+    if (res && res.ok && res.status === 200 && res.type === 'basic' && !req.headers.has('range')) cache.put(req, res.clone()).catch(() => {});
+    return res;
+  } catch (e) {
+    const hit = await cache.match(req, { ignoreSearch: false });
+    if (hit) return hit;
+    throw e;
+  }
+}
+
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;                // never touch other sites
-  const nav = req.mode === 'navigate';
+  const inSites = url.pathname.startsWith(SITES_PATH);
+  const nav = req.mode === 'navigate' && !inSites;
   if (nav) event.waitUntil(check(false));                         // every launch quietly looks for a new version
   event.respondWith((async () => {
     let m = await getMeta();
     if (nav && m.pending && (await self.clients.matchAll({ type: 'window' })).length === 0) { await apply(); m = await getMeta(); }   // fresh launch: adopt the staged update first
     const cache = m.active ? await caches.open(m.active.name) : null;
     const hit = cache && await cache.match(nav ? './index.html' : req, { ignoreSearch: true });
-    return hit || fetch(req);
+    return hit || (inSites ? siteFetch(req) : fetch(req));
   })());
 });

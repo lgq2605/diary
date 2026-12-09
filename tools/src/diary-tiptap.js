@@ -154,9 +154,39 @@ const DiaryImage = Node.create({
   }
 })
 
+/* A website portal: a picture of an independent website (Websites/<folder>/) placed on the paper like a photo. The document holds only the registered
+   website id plus how it is shown (width in % of the writing area, alignment, caption) and an optional custom preview picture. The custom preview is stored
+   under the attribute name `assetId` ON PURPOSE: diary-store.js keeps, sweeps and backs up photos by looking for "assetId":"..." in the page documents.
+   All the behaviour (preview, click to enter, edit bar) lives in portal.js (window.DiaryPortal.nodeView), which is plain code that needs no rebuild;
+   if portal.js is missing the node still renders as an inert, correctly sized placeholder, so a page never fails to load. */
+const WebsitePortal = Node.create({
+  name: 'websitePortal', group: 'block', atom: true, draggable: false, selectable: true,
+  addAttributes() { return { websiteId: { default: '' }, assetId: { default: null }, nw: { default: 0 }, nh: { default: 0 }, width: { default: 80 }, align: { default: 'center' }, caption: { default: '' } } },
+  parseHTML() { return [{ tag: 'figure[data-website-id]', getAttrs: el => ({ websiteId: el.getAttribute('data-website-id') || '', assetId: el.getAttribute('data-asset-id') || null, nw: +el.getAttribute('data-nw') || 0, nh: +el.getAttribute('data-nh') || 0, width: +el.getAttribute('data-width') || 80, align: el.getAttribute('data-align') || 'center', caption: el.getAttribute('data-caption') || '' }) }] },
+  renderHTML({ node }) {
+    const a = node.attrs
+    return ['figure', { class: 'ed-fig ed-portal', 'data-website-id': a.websiteId, 'data-asset-id': a.assetId || '', 'data-nw': a.nw, 'data-nh': a.nh, 'data-width': a.width, 'data-align': a.align, 'data-caption': a.caption, style: '--fw:' + a.width + '%;--ar:' + (a.nw && a.nh ? a.nw + '/' + a.nh : '16/10') }, ['div', { class: 'pt-door' }]]
+  },
+  addNodeView() {
+    return ctx => {
+      const P = window.DiaryPortal
+      if (P && P.nodeView) return P.nodeView(ctx)
+      const dom = document.createElement('figure'); dom.className = 'ed-fig ed-portal pt-inert'
+      const a = ctx.node.attrs; dom.setAttribute('data-align', a.align); dom.style.setProperty('--fw', a.width + '%'); dom.style.setProperty('--ar', a.nw && a.nh ? a.nw + '/' + a.nh : '16/10')
+      const door = document.createElement('div'); door.className = 'pt-door'; dom.appendChild(door)
+      return { dom, ignoreMutation: () => true }
+    }
+  },
+  addCommands() {
+    /* Insert AFTER a currently selected block (otherwise the new portal would replace it) and leave an empty paragraph behind it for the caret. */
+    return { insertWebsitePortal: attrs => ({ state, commands }) => commands.insertContentAt(state.selection.node ? state.selection.to : state.selection.from, [{ type: 'websitePortal', attrs }, { type: 'paragraph' }]) }
+  }
+})
+
 function createExtensions(opts = {}) {
   return [
     DiaryImage,
+    WebsitePortal,
     StarterKit.configure({
       heading: { levels: [1, 2, 3] },
       blockquote: false, code: false, codeBlock: false, horizontalRule: false, link: false,

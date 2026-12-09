@@ -74,10 +74,16 @@ The editor is made of small plain scripts (no build step for the site): `vendor/
 **Rebuilding `vendor/tiptap.js`** is only needed to change Tiptap extensions: `cd tools && npm install && npm run build`, then commit the new
 `vendor/tiptap.js` (and keep it listed in `sw.js`). Design notes, measurements and the plan for the next phases are in [`docs/EDITING.md`](docs/EDITING.md).
 
+## Website portals
+A diary page can hold a picture of an **independent website** (a folder in `Websites/`). In edit mode use **Insert website**; in reading mode clicking the picture zooms into it
+and opens the real website full-screen, with a small back arrow to return to the same page. Leaving and coming back resumes the website; refreshing the Diary starts it fresh
+(saved data is never erased). Adding a website = copy its folder into `Websites/` and add one line to `Websites/registry.js` — see [`Websites/README.md`](Websites/README.md) and
+[`docs/PORTALS.md`](docs/PORTALS.md). Files: `portal.js`, `portal.css`, `Websites/`.
+
 ## Day / Night
 A small sun/moon button (bottom-left) switches the 3D scene between the sunrise and a moonlit night: sky, moon, light colours, exposure, backdrop, lamp glow and the diary paper all change; no light or shadow is added. The choice is saved in `localStorage` (`diary-theme`) and applied before the first paint. Switching never restarts the entrance or the lock; it fades over about 1.7 s. The writing controls (`html[data-theme=night]` rules in `index.html`) switch to warm charcoal while the paper stays ivory.
 
 ## Files
 `index.html` the site · `manifest.webmanifest` app name, icons, colours, standalone mode · `sw.js` offline cache + automatic updates ·
-`pwa.js` welcome letter, native install, service worker and updates · `desk-physics.js` the rigid-body physics for the things the diary pushes on its entrance (see [`docs/PHYSICS.md`](docs/PHYSICS.md); tests in `tools/physics-tests/`) · `editor*.js`, `editor.css`, `fonts.css`, `fonts/`, `vendor/tiptap.js` diary writing editor · `tools/` build tooling for the Tiptap bundle (not used by the site) · `.github/` Pages deploy workflow + safety check · `icons/` 192/512 (+ maskable), Apple and favicon icons ·
+`portal.js` + `portal.css` + `Websites/` website portals · `pwa.js` welcome letter, native install, service worker and updates · `desk-physics.js` the rigid-body physics for the things the diary pushes on its entrance (see [`docs/PHYSICS.md`](docs/PHYSICS.md); tests in `tools/physics-tests/`) · `editor*.js`, `editor.css`, `fonts.css`, `fonts/`, `vendor/tiptap.js` diary writing editor · `tools/` build tooling for the Tiptap bundle (not used by the site) · `.github/` Pages deploy workflow + safety check · `icons/` 192/512 (+ maskable), Apple and favicon icons ·
 `_headers` optional (Netlify/Cloudflare) · `three.min.js`, `fonts/` bundled libraries
