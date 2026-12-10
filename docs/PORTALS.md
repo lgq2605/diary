@@ -1,7 +1,7 @@
 # Website portals
 
 A diary page can hold a picture of an independent website. Clicking it zooms the picture from its exact place on the paper until it fills the
-screen, the real website appears, and only that website is visible, with a small back arrow (which belongs to the Diary) in the top-left corner.
+screen (the camera of the 3D scene flies into the picture), the real website appears, and only that website is visible, with a small back arrow (which belongs to the Diary) in the top-left corner.
 
 ## Files
 
@@ -12,7 +12,7 @@ screen, the real website appears, and only that website is visible, with a small
 | `portal.js` | Everything dynamic: registry validation, kept-alive iframes, the zoom transition, the picture on the page and its edit bar, one-time placement. |
 | `portal.css` | Styles for the picture, the three layers (iframes < zoom < back arrow) and the arrow. |
 | `tools/src/diary-tiptap.js` → `vendor/tiptap.js` | The `websitePortal` Tiptap block (rebuilt bundle; it only describes the block, `portal.js` draws it). |
-| `index.html` | Two small hooks in the scene script: `DiaryScene.suspend()/resume()` (stop/restart the 3D loop) and `audio()`. |
+| `index.html` | Small additions to the scene script: the camera dive (`DiaryScene.portalDive()/portalRelease()`, a new camera branch next to the opening zoom), `suspend()/resume()` (stop/restart the 3D loop) and `audio()`. |
 | `editor-toolbar.js` | The **Insert website** menu (hidden when the registry is empty). |
 | `sw.js` | A `Websites/` branch (see "Offline"). |
 | `.github/scripts/check-pwa.js` | Fails the deploy if a registered entry or preview file is missing. |
@@ -24,18 +24,24 @@ photos, so it is saved in IndexedDB, included in backups and works on any page, 
 (`assetId`), so it survives the photo clean-up and backup/restore. If the website id is not in the registry, or the preview file is missing, the block shows a
 neutral placeholder and keeps your content.
 
-**Entering.** The picture carries four invisible corner markers; the browser reports where they really are on screen (the page is warped onto the 3D paper by a
-`matrix3d`), so the zoom overlay starts exactly on the picture, perspective included, then flattens and grows to the viewport (about 1 s, same ease as the
-camera moves). At the start of the zoom the 3D loop is suspended, so the whole machine works on the transition and on loading. The website loads in an iframe
-*underneath* the overlay; when both are ready the overlay dissolves. With "reduce motion" the zoom is replaced by a short fade. If loading is slow a spinner
-appears; if the page is missing, offline or times out there is a clear message with *Try again* / *Back to the diary*.
+**Entering = the camera moves.** Clicking the picture starts a dive of the *real scene camera* (`portalDive` in `index.html`), built on the same principles as the
+diary-opening zoom: the camera is placed from an aim point and a distance, the aim glides from where the camera looks now to the picture's centre, the distance shrinks
+geometrically, progress uses the same in-out cubic, the field of view is never touched (2.0 s; 0.8 s with "reduce motion"). The picture's 3D place and orientation come from
+ray-casting its four on-screen corners onto the page plane (the page corners come from `DiaryScene.corners`). **The picture is never moved, scaled or transformed:** it is
+an element of the page, which the editor already keeps glued to the 3D paper every frame, so it simply grows through perspective as the camera approaches. The view turns
+gradually (same eased progress, about 18 degrees in total, at most about 17 degrees/s) from the book's oblique angle to straight above the picture, so that it ends as an exact
+rectangle matching the website; the camera stops about 10% closer than the distance at which the picture exactly fills the screen. While the camera moves the dock and the sun
+button fade out and a transparent shield stops clicks reaching the diary. The website loads in an iframe at the same time; when the picture fills the screen and the website
+is ready, the live site **dissolves in** (about 0.44 s) over the picture while the camera finishes its last few percent, then the 3D loop is suspended. If the site is not
+ready yet, the picture covers the screen with a spinner; if the page is missing, offline or times out there is a clear message with *Try again* / *Back to the diary*.
+If the camera cannot be driven (should not happen), the earlier aligned overlay zoom is used as a fallback.
 
 **Being inside.** Nothing of the diary is painted (`visibility`), reachable (`inert`) or drawn (3D loop and music stopped). The iframe has no toolbar, no sandbox
 restrictions and its own scrolling, forms, history, storage and scripts. The arrow is a Diary element above the iframe's layer, so the site cannot cover it.
 Keys are not passed to the diary while a site is open; **Esc** leaves when the Diary itself has focus.
 
-**Leaving.** The arrow covers the website with its picture, hides the website (not destroys it), restarts the 3D scene, waits for it to lay the pages out again, and
-reverses the zoom onto the picture's *current* place (it is re-measured, so rotating the phone while inside is fine). The diary never moved, so it is on the same
+**Leaving.** The arrow covers the website with its picture, hides the website (not destroys it), puts the camera back on the settled book view (`portalRelease`, hidden behind
+the picture), restarts the 3D scene, waits for it to lay the pages out again, and shrinks the picture onto its *current* place (it is re-measured, so rotating the phone while inside is fine). The diary never moved, so it is on the same
 spread; nothing is navigated.
 
 ## Sessions: preserved vs fresh
@@ -57,7 +63,13 @@ opened" screen. **A website with no `Websites/` branch would receive the diary's
 
 ## Limits and decisions
 
-- The transition is an aligned overlay, not a camera move (the pages are HTML surfaces, so a camera move would not match; the overlay is exact).
+- The camera does **not** literally pass through the picture's plane: it stops about 10% closer than the "exactly fills the screen" distance and the website dissolves in there.
+  Going all the way through would make the page overlay (an HTML surface the size of the projected page) tens of thousands of pixels wide.
+- The view turns by about 18 degrees during the dive (from the book's oblique angle to straight above the picture). Keeping the oblique angle would leave the picture as a
+  skewed quad that cannot match the flat website.
+- During the dive the page re-lays itself out at each size (editor behaviour), which shifts the picture by up to about 2% of its width on the paper; it tracks its place to
+  under 1% every frame, and the shift is invisible once the picture fills the screen.
+- Exit still shrinks a picture overlay onto the page (the camera is restored first, hidden behind it); only the entry is a camera move.
 - The sites are trusted: same origin, no sandbox, so a site can technically reach the Diary's storage. Only register your own projects. An entry outside
   `Websites/` is rejected (it could load the diary inside itself); absolute https URLs are allowed but cannot be inspected for errors.
 - The browser Back button / Android back gesture is not tied to the arrow (it would go back inside the website or leave the app).
@@ -65,21 +77,18 @@ opened" screen. **A website with no `Websites/` branch would receive the diary's
 - The Diary's piano is paused while a site is open and resumes on exit.
 - Tests ran in headless Chromium with software WebGL (about 3 fps), so animation *smoothness* was measured by geometry, not by eye. Safari/Firefox are untested.
 
-## Test report (headless Chromium, automated)
+## Test report (headless Chromium, automated; software WebGL, so smoothness is verified by geometry, not by eye)
 
 | Area | Result |
 |---|---|
-| Insert via toolbar, two sites, previews rendered, saved in page documents | pass |
-| Zoom starts exactly on the picture (≤1 px, measured 0.01 px); grows monotonically to the full viewport; real click through the 3D-warped page | pass |
-| Site is full-screen, diary hidden/inert, 3D loop not running (0 frames), arrow above the iframe | pass |
-| Scroll, click, forms, internal links, localStorage inside the site | pass |
-| Exit: reverse zoom lands on the picture (≤1.5 px), same spread, loop running, no leftovers | pass |
-| Scenario A: same iframe, scroll, counter and unsent text preserved; second site keeps its route | pass |
-| Scenario B (refresh) and C (reopen in a new tab): fresh transient session, saved note and portal blocks intact, unrelated sessionStorage untouched | pass |
-| Existing features: typing, page turning, persistence | pass |
-| Failures: missing site → message with retry/back; invalid or escaping entry rejected; missing preview → placeholder; unknown id → placeholder | pass |
-| Edit bar: size, align, caption, custom preview upload/reset, switch website, remove/undo; keyboard Tab/Enter and focus return | pass |
-| Registry `page`: placed once on a blank page, not on others | pass |
+| **Camera dive:** camera distance to the picture shrinks every frame (6.49 -> 1.19 units); picture tracks its place on the paper to 0.76% of its width; no transform on the picture or the iframe; no overlay card while the camera moves | pass (19/19) |
+| Apparent width grows 149 -> 711 px by perspective; keystone 0.93 -> 1.00; camera ends looking straight at the picture (0.0 degrees); view turn 18 degrees, never above 45 degrees/s | pass |
+| Picture covers the whole viewport when the website is revealed; live website dissolves in; 3D loop suspended only after the camera arrived | pass |
+| Exit restores the exact camera pose (0.0 units, 0.0 degrees) and the picture lands at 0.00 px from where it was; re-entering works | pass |
+| Main flow: insert via toolbar, real click through the 3D page, full-screen site, interactions, exit, same spread, Scenario A (same iframe, scroll, counter, unsent text), second site, existing features | pass (30/30) |
+| Scenario B (refresh) and C (new tab): fresh transient session, saved data and portal blocks intact | pass (11/11) |
+| Failures: missing site -> message with retry/back (and the arrow), invalid/escaping entry rejected, missing preview and unknown id -> placeholder, registry `page` placed once | pass (14/14) |
+| Edit bar (size, align, caption, custom preview, switch website, remove/undo), keyboard Tab/Enter and focus return | pass (16/16) |
+| Phone viewport: tap to enter, 46 px arrow, no horizontal overflow, rotation while open | pass (10/10) |
 | Service worker: iframe gets the website (not the diary), precache, runtime cache, offline | pass |
-| Phone viewport (touch, 46 px arrow, no horizontal overflow, rotation while open) | pass |
-| Not tested: real GPU smoothness, Safari/Firefox, a website that sets its own service worker, cross-origin entries | open |
+| Not tested: real-GPU smoothness, Safari/Firefox, a website with its own service worker, cross-origin entries | open |

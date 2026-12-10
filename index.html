@@ -391,6 +391,22 @@ OZ.aim.copy(c);OZ.d=d}
 function zoomS(t){if(OZ.t0===null&&PS=='done'){if(!OZ.armed){OZ.armed=true;return 0}   /* the cover and diary are updated AFTER the camera in each frame: wait one frame so their transforms are final */
 OZ.dur=matchMedia('(prefers-reduced-motion: reduce)').matches?.8:2.6;OZ.t0=t;frameBook()}
 if(OZ.t0===null)return 0;const k=clamp01((t-OZ.t0)/OZ.dur);OZ.done=k>=1;return k<.5?4*k*k*k:1-M.pow(-2*k+2,3)/2}
+/* ---- Website portals (portal.js): the camera dives into a picture on a diary page ----
+   Same principles as the opening zoom above: the camera is placed from an aim point and a distance, the aim glides from where the camera looks now to the
+   picture's centre, the distance shrinks geometrically, the progress uses the same in-out cubic, and the field of view is never touched. The picture itself
+   never moves: it is where it is on the paper, the camera comes to it. The camera finishes straight above the picture, a little closer than the distance at which
+   the picture exactly fills the screen, and the view turns from the book's oblique angle to face the paper with the same eased progress, so there is no sudden rotation. */
+const PZ={on:false,t0:null,dur:2,A0:new T.Vector3(),A1:new T.Vector3(),d0:new T.Vector3(),n:new T.Vector3(),up:new T.Vector3(),D0:1,hp:1,wp:1,cb:null,filled:false,done:false,ps:0,D:0,Dfill:1},pzV=new T.Vector3(),pzD=new T.Vector3();
+function portalPose(t){
+if(PZ.t0===null)PZ.t0=t;
+const k=clamp01((t-PZ.t0)/PZ.dur),ps=k<.5?4*k*k*k:1-M.pow(-2*k+2,3)/2,ty=M.tan(C.fov*PI/360);
+PZ.Dfill=M.min(PZ.hp/ty,PZ.wp/(ty*C.aspect));                    /* distance at which the picture exactly fills the viewport (recomputed: the window may be resized meanwhile) */
+const D1=PZ.Dfill*.9,D=PZ.D0*M.pow(D1/PZ.D0,ps),w=ps;                /* the view turns with the same eased progress as the position: one smooth motion */
+pzV.lerpVectors(PZ.A0,PZ.A1,ps);pzD.lerpVectors(PZ.d0,PZ.n,w).normalize();
+C.up.copy(PZ.up);C.position.copy(pzV).addScaledVector(pzD,D);C.lookAt(pzV);
+PZ.ps=ps;PZ.D=D;
+if(!PZ.filled&&D<=PZ.Dfill*1.04){PZ.filled=true;if(PZ.cb&&PZ.cb.fill)PZ.cb.fill()}
+if(k>=1&&!PZ.done){PZ.done=true;if(PZ.cb&&PZ.cb.done)PZ.cb.done()}}
 fit();addEventListener('resize',fit);
 diary.position.set(0,0,99);
 
@@ -483,7 +499,7 @@ const clk=new T.Clock();let t0=null,prev=0,raf=0,paused=0,hideAt=null,pHold=fals
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(hideAt===null){hideAt=clk.getElapsedTime();cancelAnimationFrame(raf);raf=0}}else if(hideAt!==null&&!pHold){paused+=clk.getElapsedTime()-hideAt;hideAt=null;prev=now();thT=performance.now();if(!raf)raf=requestAnimationFrame(loop)}});
 function loop(){raf=requestAnimationFrame(loop);const t=now(),dt=M.min(t-prev,.05)||.016;prev=t;themeTick();
 {let kk=clamp01((t-camT0)/camDur),s=camTo==camFrom?camTo:camFrom+(camTo-camFrom)*(kk<.5?4*kk*kk*kk:1-M.pow(-2*kk+2,3)/2);if(camTo!=camFrom&&kk>=1)camFrom=camTo;camS=s;
-if(s>0){lockPose();C.position.lerpVectors(homeP,lp,s);C.position.y+=M.sin(PI*s)*.8;C.lookAt(tmpV.lerpVectors(tgt,ll,s))}else{const zs=zoomS(t);if(zs>0){const dH=homeP.distanceTo(tgt);tmpV.lerpVectors(tgt,OZ.aim,zs);C.position.copy(tmpV).addScaledVector(fbDir,dH*M.pow(OZ.d/dH,zs));C.position.x+=M.sin(t*.25)*.05*(1-zs);C.lookAt(tmpV)}
+if(s>0){lockPose();C.position.lerpVectors(homeP,lp,s);C.position.y+=M.sin(PI*s)*.8;C.lookAt(tmpV.lerpVectors(tgt,ll,s))}else if(PZ.on){portalPose(t)}else{const zs=zoomS(t);if(zs>0){const dH=homeP.distanceTo(tgt);tmpV.lerpVectors(tgt,OZ.aim,zs);C.position.copy(tmpV).addScaledVector(fbDir,dH*M.pow(OZ.d/dH,zs));C.position.x+=M.sin(t*.25)*.05*(1-zs);C.lookAt(tmpV)}
 else{C.position.copy(homeP);C.position.x+=M.sin(t*.25)*.05;C.lookAt(tgt)}}}
 if(PS=='anim'&&t0!==null&&t-t0>3.6){PS='ready';hintSet('Touch the diary',true)}
 WH.forEach(w=>{w.cur+=(w.tgt-w.cur)*M.min(1,dt*14);w.g.rotation.z=w.cur});
@@ -542,7 +558,21 @@ setFace:(id,m)=>{faces[id]=m},face:id=>faces[id],cover:board,
 /* website portals (portal.js): stop drawing while an independent website fills the screen, and carry on exactly where it was afterwards */
 suspend(){if(pHold)return;pHold=true;if(hideAt===null)hideAt=clk.getElapsedTime();cancelAnimationFrame(raf);raf=0},
 resume(){if(!pHold)return;pHold=false;if(!document.hidden&&hideAt!==null){paused+=clk.getElapsedTime()-hideAt;hideAt=null;prev=now();thT=performance.now();if(!raf)raf=requestAnimationFrame(loop)}},
-get suspended(){return pHold},audioState:()=>AC?AC.state:null,audio:on=>{try{if(AC)on?AC.resume():AC.suspend()}catch(e){}},
+get suspended(){return pHold},
+/* portalDive(q, face, cb): start the camera dive. q = the picture's 4 corners in screen px (TL,TR,BR,BL), face = 'left'|'right' (the page it is on). Where the camera is NOW is
+   the start, so it also works while the opening zoom is still settling. cb.fill() fires when the picture fills the screen, cb.done() when the camera has arrived. */
+portalDive(q,face,cb){const f=faces[face];if(!f||!PS||PS!=='done')return false;
+const c=[0,1,2,3].map(()=>new T.Vector3());corners(face,c);C.updateMatrixWorld();
+const n=new T.Vector3().crossVectors(pzV.subVectors(c[1],c[0]),pzD.subVectors(c[3],c[0])).normalize();if(n.dot(tv.subVectors(C.position,c[0]))<0)n.negate();
+const pl=new T.Plane().setFromNormalAndCoplanarPoint(n,c[0]),P=q.map(([x,y])=>{const v=new T.Vector3(x/innerWidth*2-1,1-y/innerHeight*2,.5).unproject(C).sub(C.position).normalize();return new T.Ray(C.position.clone(),v).intersectPlane(pl,new T.Vector3())});
+if(P.some(p=>!p))return false;
+const mid=new T.Vector3();P.forEach(p=>mid.add(p));mid.multiplyScalar(.25);
+PZ.hp=(P[0].distanceTo(P[3])+P[1].distanceTo(P[2]))/4;PZ.wp=(P[0].distanceTo(P[1])+P[3].distanceTo(P[2]))/4;
+const fw=C.getWorldDirection(new T.Vector3()),h=pl.distanceToPoint(C.position)/M.max(1e-4,-fw.dot(n));   /* start aim: where the camera looks now meets the paper */
+PZ.A0.copy(C.position).addScaledVector(fw,h);PZ.D0=h;PZ.d0.copy(fw).negate();PZ.A1.copy(mid);PZ.n.copy(n);PZ.up.subVectors(c[0],c[3]).normalize();
+PZ.t0=null;PZ.dur=(cb&&cb.dur)||2;PZ.cb=cb||null;PZ.filled=PZ.done=false;PZ.on=true;return true},
+portalRelease(){PZ.on=false;PZ.cb=null;C.up.set(0,1,0)},get diving(){return PZ.on},portalInfo:()=>({ps:PZ.ps,D:PZ.D,Dfill:PZ.Dfill,filled:PZ.filled,done:PZ.done}),
+audioState:()=>AC?AC.state:null,audio:on=>{try{if(AC)on?AC.resume():AC.suspend()}catch(e){}},
 pre:null,   /* book3d.js sets this; called once per frame just BEFORE drawing (the turning sheet is animated here) */
 frame:null}   /* editor.js sets this; the render loop calls it once per frame, right after drawing */
 })();

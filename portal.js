@@ -179,29 +179,50 @@
     if (!site.url) { notice('That website has an invalid address'); return false; }
     if (window.DiaryEditor && (DiaryEditor.busy || DiaryEditor.editing)) return false;
     if (!door || !door.isConnected) return false;
-    state = 'opening'; const tok = cur = { site, door, key: !!viaKeyboard, aborted: false, wake: null };
+    state = 'opening'; const tok = cur = { site, door, key: !!viaKeyboard, aborted: false, wake: null, zoom: null, shield: null };
     fire('opening', id);
-    const reduce = reduceQ.matches, z = tok.zoom = makeZoom(door, site);
-    away(door, true);
-    if (DS && DS.suspend) { DS.suspend(); if (DS.audioState) { audioWasOn = DS.audioState() === 'running'; if (audioWasOn) DS.audio(false); } }   // the 3D scene stops BEFORE the zoom: all effort goes to the transition and the loading
-    let f = frameFor(site);
-    if (reduce) { z.set(1); z.root.classList.add('pt-in'); await wait(240); } else await z.run(0, 1, 1000);
-    exitBtn.classList.add('on'); state = 'waiting';                  // fully covered: the back arrow works from now on, even while the website is still loading
-    const slow = setTimeout(() => z.root.classList.add('pt-wait'), 650);
+    const reduce = reduceQ.matches;
+    doc.body.classList.add('pt-diving');                           // the dock and the sun button fade away while the camera moves (css), and come back on exit
+    if (DS && DS.audioState) { audioWasOn = DS.audioState() === 'running'; if (audioWasOn) DS.audio(false); }
+    let f = frameFor(site);                                        // loading starts now and runs while the camera moves
+    /* ENTERING = the real scene camera moves toward the picture (index.html: DiaryScene.portalDive). The picture stays exactly where it is on the paper; it only
+       looks bigger because the camera gets closer. Until the camera has arrived a transparent shield stops clicks reaching the diary. */
+    tok.shield = el('div', 'pt-zoom pt-shield'); doc.body.appendChild(tok.shield);
+    const page = door.closest('.ed-page'), face = page && page.getAttribute('data-page');
+    let z = null;
+    const dived = !!(DS && DS.portalDive && face && DS.portalDive(readQuad(door), face, {
+      dur: reduce ? .8 : 2.0,
+      fill: () => tok.filled && tok.filled(), done: () => tok.arrived && tok.arrived()
+    }));
+    if (dived) {
+      await new Promise(res => { tok.filled = res; setTimeout(res, 6000); });          // the picture fills the screen (a timer guards a stalled tab)
+    } else {                                                       // fallback (camera not available): the earlier aligned overlay zoom
+      z = tok.zoom = makeZoom(door, site); away(door, true); if (DS && DS.suspend) DS.suspend();
+      if (reduce) { z.set(1); z.root.classList.add('pt-in'); await wait(240); } else await z.run(0, 1, 1000);
+    }
+    exitBtn.classList.add('on'); state = 'waiting';                  // the picture fills the screen: the back arrow works from now on, even while the website is still loading
+    let ready = false; f.ready.then(() => { ready = true; }, () => {}); await Promise.resolve();
+    const cover = () => { if (!z) { z = tok.zoom = makeZoom(door, site); z.set(1); z.root.classList.add('pt-in'); } };   // only when the website is NOT ready yet: its picture covers the wait
+    if (!ready) cover();
+    const slow = setTimeout(() => { cover(); z.root.classList.add('pt-wait'); }, 650);
     for (;;) {
       let err = null; try { await f.ready; } catch (e) { err = e; }
       if (tok.aborted) { clearTimeout(slow); return false; }
       if (!err) break;
-      clearTimeout(slow);
+      clearTimeout(slow); cover();
       const act = await errorPanel(z, site, err.message === 'offline' || err.message === 'missing' || err.message === 'timeout' ? err.message : 'timeout');
       if (act === 'abort' || tok.aborted) { if (!tok.aborted) close(); return false; }
       f = frameFor(site);
     }
-    clearTimeout(slow); z.root.classList.remove('pt-wait');
-    /* reveal: the website goes live UNDER the picture, then the picture dissolves; nothing of the diary is painted any more */
-    layer.style.background = site.background; layer.classList.add('open'); layer.removeAttribute('aria-hidden'); f.iframe.classList.add('on'); setDiaryHidden(true);
-    await raf2();
-    z.root.classList.add('pt-out'); await wait(reduce ? 40 : 360); z.remove();
+    clearTimeout(slow); if (z) z.root.classList.remove('pt-wait');
+    /* reveal: the live website dissolves in over the picture (the camera is still finishing its last few percent underneath), then nothing of the diary is painted any more */
+    layer.style.background = site.background; layer.classList.add('open', 'pt-reveal'); layer.removeAttribute('aria-hidden'); f.iframe.classList.add('on');
+    await raf2(); await wait(reduce ? 40 : 460);
+    if (tok.aborted) return false;
+    if (dived && !reduce) await new Promise(res => { if (DS.portalInfo().done) res(); else { tok.arrived = res; setTimeout(res, 1500); } });
+    setDiaryHidden(true); layer.classList.remove('pt-reveal');
+    if (z) z.remove(); if (tok.shield) { tok.shield.remove(); tok.shield = null; }
+    if (DS && DS.suspend) DS.suspend();                            // now the 3D scene can stop: nothing of it is visible
     try { f.iframe.contentWindow.focus(); } catch (e) { /* cross-origin pages manage their own focus */ }
     if (f.shown) post(f, 'portal:resume'); f.shown = true;
     state = 'open'; fire('open', id);
@@ -220,13 +241,16 @@
       z = tok.zoom = makeZoom(tok.door.isConnected ? tok.door : (findDoor(site.id) || tok.door), site); z.set(1); z.root.classList.add('pt-in'); await wait(reduce ? 240 : 230);
     }
     z.root.classList.remove('pt-wait'); const pe = z.root.querySelector('.pt-err'); if (pe) pe.remove();
+    if (tok.shield) { tok.shield.remove(); tok.shield = null; }
     layer.classList.remove('open'); layer.setAttribute('aria-hidden', 'true'); layer.style.background = ''; if (f) f.iframe.classList.remove('on');
-    setDiaryHidden(false);
+    setDiaryHidden(false); doc.body.classList.remove('pt-diving');
+    if (DS && DS.portalRelease) DS.portalRelease();                // the camera goes back to the settled book view (hidden: the picture still covers the screen)
     if (DS && DS.resume) { DS.resume(); if (audioWasOn && DS.audio) DS.audio(true); audioWasOn = false; }
     for (let i = 0; i < 3; i++) await new Promise(r => requestAnimationFrame(r));   // let the scene draw and the page overlays re-register before measuring
     let door = tok.door.isConnected && tok.door.closest('.ed-page:not([hidden])') ? tok.door : findDoor(site.id);
     if (door && !reduce) {
       z.q0 = readQuad(door); z.w0 = door.offsetWidth || z.w0; z.h0 = door.offsetHeight || z.h0;
+      away(door, true);
       await z.run(1, 0, 900);                                      // reverse of the zoom, onto the picture's CURRENT place (the window may have been resized meanwhile)
     } else { z.root.classList.add('pt-out'); await wait(reduce ? 40 : 360); }
     away(tok.door, false); if (door) away(door, false); z.remove();

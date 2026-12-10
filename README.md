@@ -75,7 +75,7 @@ The editor is made of small plain scripts (no build step for the site): `vendor/
 `vendor/tiptap.js` (and keep it listed in `sw.js`). Design notes, measurements and the plan for the next phases are in [`docs/EDITING.md`](docs/EDITING.md).
 
 ## Website portals
-A diary page can hold a picture of an **independent website** (a folder in `Websites/`). In edit mode use **Insert website**; in reading mode clicking the picture zooms into it
+A diary page can hold a picture of an **independent website** (a folder in `Websites/`). In edit mode use **Insert website**; in reading mode clicking the picture flies the camera into it
 and opens the real website full-screen, with a small back arrow to return to the same page. Leaving and coming back resumes the website; refreshing the Diary starts it fresh
 (saved data is never erased). Adding a website = copy its folder into `Websites/` and add one line to `Websites/registry.js` — see [`Websites/README.md`](Websites/README.md) and
 [`docs/PORTALS.md`](docs/PORTALS.md). Files: `portal.js`, `portal.css`, `Websites/`.
