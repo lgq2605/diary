@@ -18,22 +18,49 @@
 (function (g) {
   g.DiaryWebsiteRegistry = [
     {
-      id: 'website-01',
-      title: 'Postcards',
-      entry: 'Websites/website-01/index.html',
-      preview: 'Websites/website-01/preview.jpg',
-      aspect: '16/10',
+      id: 'sorry',
+      title: 'Sorry',
+      entry: 'Websites/sorry/index.html',
+      preview: 'Websites/sorry/preview.png',
+      aspect: '355/222',
       background: '#f6efe2',
-      sessionStorageKeys: ['w1:']
+      sessionStorageKeys: ['s1:']
     },
     {
-      id: 'website-02',
-      title: 'Task board',
-      entry: 'Websites/website-02/index.html',
-      preview: 'Websites/website-02/preview.jpg',
-      aspect: '16/10',
+      id: '3-months',
+      title: '3 months',
+      entry: 'Websites/3-months/index.html',
+      preview: 'Websites/3-months/preview.png',
+      aspect: '475/332',
       background: '#14171f',
-      sessionStorageKeys: ['w2:']
-    }
+      sessionStorageKeys: ['m3:']
+    },
+    {
+      id: '5-months',
+      title: '5 months',
+      entry: 'Websites/5-months/index.html',
+      preview: 'Websites/5-months/preview.png',
+      aspect: '425/332',
+      background: '#14171f',
+      sessionStorageKeys: ['m5:']
+    },
+    {
+      id: '7-months',
+      title: '7 months',
+      entry: 'Websites/7-months/index.html',
+      preview: 'Websites/7-months/preview.png',
+      aspect: '637/227',
+      background: '#14171f',
+      sessionStorageKeys: ['m7:']
+    },
+    {
+      id: 'picture-collection',
+      title: 'picture collection',
+      entry: 'Websites/picture-collection/index.html',
+      preview: 'Websites/picture-collection/preview.png',
+      aspect: '255/64',
+      background: '#14171f',
+      sessionStorageKeys: ['pc:']
+    },
   ];
 })(typeof window !== 'undefined' ? window : self);
