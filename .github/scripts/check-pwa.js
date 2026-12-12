@@ -8,7 +8,7 @@ const exists = f => fs.existsSync(path.join(root, f));
 const syntax = (code, name) => { try { new vm.Script(code, { filename: name }); } catch (e) { errors.push(`syntax error in ${name}: ${e.message}`); } };
 
 const sw = read('sw.js'), pwa = read('pwa.js'), html = read('index.html'), manifestText = read('manifest.webmanifest');
-syntax(sw, 'sw.js'); syntax(pwa, 'pwa.js'); for (const f of ['editor.js', 'editor-doc.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'portal.js', 'Websites/registry.js']) syntax(read(f), f);
+syntax(sw, 'sw.js'); syntax(pwa, 'pwa.js'); for (const f of ['editor.js', 'editor-doc.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'sections.js', 'tabs.js', 'portal.js', 'Websites/registry.js']) syntax(read(f), f);
 (html.match(/<script>([\s\S]*?)<\/script>/g) || []).forEach((s, i) => syntax(s.replace(/^<script>|<\/script>$/g, ''), 'index.html inline script #' + (i + 1)));
 
 const m = sw.match(/const CORE = (\[[\s\S]*?\]);/);
@@ -33,7 +33,7 @@ const htmlNoData = html.replace(/url\("data:[^"]*"\)/g, '');
 const refs = [...htmlNoData.matchAll(/(?:src|href)="([^"#]+)"/g)].map(x => x[1]).concat([...htmlNoData.matchAll(/url\((?!["']?data:)([^)]+)\)/g)].map(x => x[1]));
 for (const r of refs.filter(r => !/^(https?:|data:)/.test(r))) if (!exists(r)) errors.push('index.html references a missing file: ' + r);
 
-for (const css of ['fonts.css', 'editor.css']) for (const m of read(css).matchAll(/url\((?!["']?data:)([^)]+)\)/g)) { const r = m[1].replace(/["']/g, ''); if (!exists(r)) errors.push(css + ' references a missing file: ' + r); }
+for (const css of ['fonts.css', 'editor.css', 'sections.css']) for (const m of read(css).matchAll(/url\((?!["']?data:)([^)]+)\)/g)) { const r = m[1].replace(/["']/g, ''); if (!exists(r)) errors.push(css + ' references a missing file: ' + r); }
 /* Website portals: every registered website must exist, so a typo in Websites/registry.js can never publish a diary with a dead door. */
 {
   const ctx = { window: {} }; ctx.self = ctx.window;

@@ -10,6 +10,10 @@
    - Turning a page: the 3D sheet (book3d.js) bends and swings over the spine. Its text cannot be an HTML box, so the sheet's two sides are drawn as
      24 narrow strips of the real page DOM, each warped onto its segment of the bent sheet (front or back, whichever faces up). The pages underneath get
      a clip-path hole cut to the sheet's exact projected outline, so text disappears exactly where the paper covers it.
+   - Sections (sections.js, tabs.js): the book continues after the diary's pages with the Calendar, Memories, Bookmarks, Mood and Settings chapters. Their pages
+     sit on the same two page surfaces and turn exactly like writing pages; only what is drawn on a surface differs (a section page instead of an editor).
+     Navigation is by CHAPTER: the arrows, edges and swipes turn pages inside the current chapter; the tabs (and openPage) move between chapters with the same
+     physical page turning. Leaving the diary remembers the exact page (and caret); closeSection() brings the reader back to it.
    - Reading mode: the same Tiptap editors, non-editable, drawn on the paper. Edit mode: editable, toolbar shown. Page numbers are drawn from the
      page's position in the diary (never typed into the document). Content lives in DiaryDocs (memory only until the IndexedDB phase). */
 (() => {
@@ -33,29 +37,33 @@
   const pg = {};
   let activeId = 'right', spread = 0, editing = false, shown = false, dead = false, busy = false, turnState = null;
   const subs = new Set(), selMap = new Map();          // selMap: remembered caret per page id
-  const fire = type => subs.forEach(fn => { try { fn({ type }); } catch (e) { console.error(e); } });
+  const fire = (type, data) => subs.forEach(fn => { try { fn(Object.assign({ type }, data)); } catch (e) { console.error(e); } });
+  const SEC = () => window.DiarySections, FINE = () => matchMedia('(pointer: fine)').matches;
+  let secNow = null, ret = null;                    // the section being read (null = the diary itself) and where the reader was in the diary
   const toolbar = window.DiaryToolbar.create({ getEditor: () => pg[activeId] && pg[activeId].ctl.editor });
 
   const mkEdge = (cls, label) => { const e = h('button', 'ed-edge ' + cls); e.type = 'button'; e.tabIndex = -1; e.setAttribute('aria-hidden', 'true'); e.dataset.tip = label; e.innerHTML = '<i></i>'; return e; };
   for (const id of PAGES) {
-    const box = h('div', 'ed-page'), write = h('div', 'ed-write'), full = h('div', 'ed-full'), num = h('div', 'ed-num');
+    const box = h('div', 'ed-page'), write = h('div', 'ed-write'), full = h('div', 'ed-full'), num = h('div', 'ed-num'), sec = h('div', 'ed-sec'); sec.hidden = true;
     box.dataset.page = id; full.textContent = 'page full'; full.setAttribute('aria-live', 'polite');
     for (const k of ['tl', 'tr', 'br', 'bl']) box.appendChild(h('i', 'ed-c ' + k));   // corner markers (visible only in debug)
     const edge = mkEdge(id === 'left' ? 'prev' : 'next', id === 'left' ? 'Previous page' : 'Next page');
-    box.append(full, write, num, edge); root.appendChild(box);
-    const p = pg[id] = { id, box, write, full, num, edge, w: 0, h: 0, tf: '', hm: null, blockTimer: 0, pageId: null, slot: -1 };
+    box.append(full, write, sec, num, edge); root.appendChild(box);
+    const p = pg[id] = { id, box, write, full, num, sec, edge, sig: '', w: 0, h: 0, tf: '', hm: null, blockTimer: 0, pageId: null, slot: -1 };
     p.ctl = window.DiaryPage.create({
       id, host: write, label: id === 'left' ? 'Left page' : 'Right page',
-      onFocus: () => { activeId = id; toolbar.refresh(); },
+      onFocus: () => { setActive(id); toolbar.refresh(); },
       onState: sid => { if (sid === activeId) toolbar.refresh(); },
       onFull: (_, f) => box.classList.toggle('is-full', f),
       onBlocked: () => { box.classList.remove('is-blocked'); void box.offsetWidth; box.classList.add('is-blocked'); clearTimeout(p.blockTimer); p.blockTimer = setTimeout(() => box.classList.remove('is-blocked'), 900); }
     });
     box.addEventListener('mousedown', e => {                                  // a click on the page margin or below the text still starts writing, caret at the end
-      if (!editing || busy || e.button || (e.target !== box && e.target !== write)) return;
+      if (!editing || busy || e.button || box.classList.contains('is-sec') || (e.target !== box && e.target !== write)) return;
       e.preventDefault(); p.ctl.focus('end');
     });
   }
+  for (const id of PAGES) pg[id].box.addEventListener('pointerdown', () => setActive(id), true);      // the page-tools bar (date, mood, favourite, bookmark) acts on the page last touched
+  const tabsBox = h('div', 'ed-tabs'); tabsBox.setAttribute('role', 'navigation'); tabsBox.setAttribute('aria-label', 'Diary sections'); root.appendChild(tabsBox);   // tabs.js fills it; it is drawn on the left stack like a page
   const leafBox = h('div', 'ed-leaf'); leafBox.inert = true; root.appendChild(leafBox);      // the turning sheet's text strips live here
   doc.body.append(root, dock);
   if (/[?&]editdebug\b/.test(location.search)) root.classList.add('ed-debug');
@@ -66,7 +74,8 @@
 
   /* ---------- page designs: where the writing area sits on each kind of paper ---------- */
   const titleRules = DS.paper.right.rules, PITCH_WORLD = titleRules.step * B3.PD;     // one printed line, in world units (same on every page)
-  function designOf(slot) {
+  function designOf(slot, pageId) {
+    if (pageId && Docs.isSection(pageId)) return { kind: 'section', depth: B3.PD };                          // section pages and the blank leaf before them: plain paper
     if (slot === 0) return { kind: 'cover', depth: DD };                                                       // inside of the front cover: dotted endpaper
     if (slot === 1) return { kind: 'title', rules: titleRules, depth: B3.PD };                                 // first page: the printed title page
     return { kind: slot % 2 ? 'leafR' : 'leafL', rules: B3.DESIGN[slot % 2 ? 'leafR' : 'leafL'].rules, depth: B3.PD };
@@ -83,6 +92,12 @@
   }
   /* Size a page's box and place its writing area, page number and "page full" note for the given design. */
   function layoutInto(e, design, w, hh) {
+    e.box.style.setProperty('--hfs', (PITCH_WORLD / B3.PD * hh * .74 * .6).toFixed(2) + 'px');            // the entry header (date, mood) is set in the page's own scale
+    if (design.kind === 'section') {                                         // a section page fills the writing area with its own (scaled) layout
+      e.box.style.width = w + 'px'; e.box.style.height = hh + 'px';
+      const q = e.sec.style; q.left = (.105 * w) + 'px'; q.top = (.082 * hh) + 'px'; q.width = (.79 * w) + 'px'; q.height = (.84 * hh) + 'px'; q.fontSize = (w * .031).toFixed(2) + 'px';
+      return;
+    }
     const pitch = PITCH_WORLD / design.depth * hh, fs = pitch * .74, padX = fs * .3;
     e.box.style.width = w + 'px'; e.box.style.height = hh + 'px';
     let x, y, bw, bh;
@@ -95,7 +110,7 @@
     if (e.full) { const f = e.full.style; f.left = x + 'px'; f.width = bw + 'px'; f.top = (y + bh + pitch * .12) + 'px'; f.fontSize = (fs * .62).toFixed(2) + 'px'; }
     if (e.num) { e.num.style.fontSize = (fs * .66).toFixed(2) + 'px'; }
   }
-  function resize(p, w, hh) { p.w = w; p.h = hh; layoutInto(p, p.design || designOf(p.slot), w, hh); p.ctl.recheck(); }
+  function resize(p, w, hh) { p.w = w; p.h = hh; layoutInto(p, p.design || designOf(p.slot, p.pageId), w, hh); p.ctl.recheck(); }
 
   if (doc.fonts) {
     if (doc.fonts.load) doc.fonts.load("500 20px 'Cormorant Garamond'").then(() => { for (const id of PAGES) pg[id].w = 0; }).catch(() => {});   // re-place once the base font is in
@@ -103,7 +118,7 @@
   }
 
   /* ---------- geometry ---------- */
-  const P4 = [0, 1, 2, 3].map(() => new T.Vector3()), PV = new T.Vector3();
+  const P4 = [0, 1, 2, 3].map(() => new T.Vector3()), PV = new T.Vector3(), tb = { w: 0, h: 0, tf: '' };
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   const toScreen = v => { v.project(C); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; };
   function project(id) { DS.corners(id, P4); return P4.map(v => toScreen(v)); }       // the page's 4 corners in screen pixels (TL, TR, BR, BL)
@@ -135,23 +150,60 @@
       p.hm = m; const tf = css3d(m);
       if (tf !== p.tf) { p.tf = tf; p.box.style.transform = tf; }
     }
+    if (B3.ready) {                                                            // the navigation tabs ride on the top of the left stack, wherever it is
+      B3.leftTopCorners(P4); const q = P4.map(v => toScreen(v)), w = (dist(q[0], q[1]) + dist(q[3], q[2])) / 2, hh = (dist(q[0], q[3]) + dist(q[1], q[2])) / 2;
+      if (w > 8 && hh > 8) {
+        if (!tb.w || Math.abs(w - tb.w) > tb.w * .01 || Math.abs(hh - tb.h) > tb.h * .01) { tb.w = Math.round(w); tb.h = Math.round(hh); tabsBox.style.width = tb.w + 'px'; tabsBox.style.height = tb.h + 'px'; fire('tabs', { w: tb.w, h: tb.h }); }
+        const m = homography(q, tb.w, tb.h); if (m) { const tf = css3d(m); if (tf !== tb.tf) { tb.tf = tf; tabsBox.style.transform = tf; } }
+      }
+    }
   }
 
   /* ---------- which page is on which side ---------- */
   function updateNum(p) { const n = p.pageId ? Docs.pageNumber(p.pageId) : null; p.num.textContent = n || ''; p.num.hidden = !n; }
+  const range = () => Docs.chapterRange(Docs.chapterOf(spread)) || { first: 0, last: Docs.spreadCount() - 1 };     // the spreads of the chapter being read
   function updateEdges() {
-    pg.left.edge.hidden = !(spread > 0 && pg.left.pageId); pg.right.edge.hidden = !(spread < Docs.spreadCount() - 1 && pg.right.pageId);
+    const r = range(); pg.left.edge.hidden = !(spread > r.first && pg.left.pageId); pg.right.edge.hidden = !(spread < r.last && pg.right.pageId);
   }
+  /* The diary or one of its sections is on view: show the writing tools only for the diary (editing stays switched on underneath, so coming back finds it as left). */
+  function applyChapter() {
+    const c = Docs.chapterOf(spread), now = c === 'diary' ? null : c, changed = now !== secNow; secNow = now;
+    root.classList.toggle('in-sec', !!secNow); dock.classList.toggle('in-sec', !!secNow);
+    if (secNow) toolbar.hide(); else if (editing) toolbar.show();
+    return changed;
+  }
+  /* The entry's date, mood and favourite flag are written small at the top of the page, and a bookmarked page wears a ribbon. Drawn from the data each time
+     (never typed into the text); the same function dresses the off-screen copies that are carried on a turning sheet. */
+  function decorate(box, pageId) {
+    const live = !!pageId && Docs.isDiaryPage(pageId), m = live ? Docs.meta(pageId) : null, S = SEC();
+    let hd = box.querySelector(':scope > .ed-hd'), rib = box.querySelector(':scope > .ed-rib');
+    const show = live && (Docs.hasContent(pageId) || m.mood || m.fav || m.date);
+    if (show) {
+      if (!hd) { hd = h('div', 'ed-hd'); box.insertBefore(hd, box.firstChild); }
+      hd.innerHTML = '<span class="d">' + (m.date && S ? S.fmtShort(m.date) : '') + '</span>' + (m.mood && S ? S.glyph(m.mood, 'hd') : '') + (m.fav && S ? S.star(true) : ''); hd.hidden = false;
+    } else if (hd) hd.hidden = true;
+    const bm = live && Docs.isBookmarked(pageId);
+    if (bm) { if (!rib) { rib = h('div', 'ed-rib'); box.insertBefore(rib, box.firstChild); } rib.hidden = false; } else if (rib) rib.hidden = true;
+  }
+  const markSig = p => (p.pageId && Docs.isDiaryPage(p.pageId) ? JSON.stringify([Docs.meta(p.pageId), Docs.hasContent(p.pageId), Docs.isBookmarked(p.pageId)]) : '');
+  function updateMarks() { PAGES.forEach(id => { const p = pg[id], sg = markSig(p); if (sg !== p.sig) { p.sig = sg; decorate(p.box, p.pageId); } }); }
+  function setActive(id) { if (!pg[id]) return; if (activeId !== id) { activeId = id; fire('active'); } PAGES.forEach(k => pg[k].box.classList.toggle('is-target', k === id && !!pg[k].pageId && Docs.isDiaryPage(pg[k].pageId))); }
+
   function mountSlot(id, pageId) {
-    const p = pg[id]; p.pageId = pageId; p.w = 0; p.tf = '';
-    if (!pageId) { p.ctl.destroy(); p.box.hidden = true; p.slot = -1; p.design = null; return; }
-    p.box.hidden = false; p.slot = Docs.slotOf(pageId); p.design = designOf(p.slot);
-    p.ctl.mount(pageId); p.ctl.setEditable(editing && !busy); updateNum(p);
+    const p = pg[id]; p.pageId = pageId; p.w = 0; p.tf = ''; p.sig = '';
+    if (p.sec.dataset.key && SEC()) SEC().unmount(p.sec);
+    if (!pageId) { p.ctl.destroy(); p.box.hidden = true; p.slot = -1; p.design = null; p.box.classList.remove('is-sec', 'is-target'); decorate(p.box, null); return; }
+    const sec = Docs.isSection(pageId);
+    p.box.hidden = false; p.slot = Docs.slotOf(pageId); p.design = designOf(p.slot, pageId);
+    p.box.classList.toggle('is-sec', sec); p.write.hidden = sec; p.sec.hidden = !sec;
+    if (sec) { p.ctl.destroy(); const key = Docs.sectionKey(pageId); if (key !== 'pad' && SEC()) SEC().mount(p.sec, key); }
+    else { p.ctl.mount(pageId); p.ctl.setEditable(editing && !busy); }
+    updateNum(p); p.sig = markSig(p); decorate(p.box, pageId); setActive(activeId);
   }
   function remember() { PAGES.forEach(id => { const p = pg[id]; if (p.pageId) { const s = p.ctl.getSelection(); if (s) selMap.set(p.pageId, s); } }); }
   function mountSpread(s) {
     spread = s; const sp = Docs.spread(s);
-    PAGES.forEach(id => mountSlot(id, sp[id])); updateEdges(); toolbar.refresh(); fire('spread');
+    PAGES.forEach(id => mountSlot(id, sp[id])); applyChapter(); updateEdges(); toolbar.refresh(); fire('spread');
   }
 
   /* ---------- reading <-> editing ---------- */
@@ -160,8 +212,8 @@
     editing = true; layout();                                                  // placed before the outlines fade in
     root.classList.add('on'); if (!busy) PAGES.forEach(id => pg[id].ctl.setEditable(true));
     btn.setAttribute('aria-pressed', 'true'); btn.setAttribute('aria-label', 'Finish editing'); btn.title = 'Finish editing (Esc)'; label.textContent = 'Done';
-    toolbar.show();
-    if (!busy && matchMedia('(pointer: fine)').matches) focusPage(pg[activeId].pageId ? activeId : 'left');   // on touch screens a tap on a page opens the keyboard
+    if (!secNow) toolbar.show();
+    if (!busy && !secNow && matchMedia('(pointer: fine)').matches) focusPage(pg[activeId].pageId ? activeId : 'left');   // on touch screens a tap on a page opens the keyboard
     fire('mode');
   }
   function exit() {
@@ -194,15 +246,18 @@
   /* The page as it will look on the sheet: a copy of the live box, or (for a page that is not on screen yet) a hidden off-screen editor laid out like that page. */
   function pageSnapshot(pageId, w, hh, liveBox) {
     if (liveBox) return cleanClone(liveBox.cloneNode(true));
-    const g = h('div', 'ed-page ed-ghost'), wr = h('div', 'ed-write'), nm = h('div', 'ed-num');
+    const g = h('div', 'ed-page ed-ghost'), wr = h('div', 'ed-write'), nm = h('div', 'ed-num'), sc = h('div', 'ed-sec'), isSec = Docs.isSection(pageId);
     g.dataset.page = Docs.slotOf(pageId) % 2 ? 'right' : 'left';                 // decides which outer corner the page number sits in
-    g.append(wr, nm); g.style.cssText = 'position:fixed;left:-10000px;top:0;visibility:hidden'; doc.body.appendChild(g);
-    const slot = Docs.slotOf(pageId), design = designOf(slot), e = { box: g, write: wr, num: nm, full: null };
+    g.classList.toggle('is-sec', isSec); wr.hidden = isSec; sc.hidden = !isSec;
+    g.append(wr, sc, nm); g.style.cssText = 'position:fixed;left:-10000px;top:0;visibility:hidden'; doc.body.appendChild(g);
+    const slot = Docs.slotOf(pageId), design = designOf(slot, pageId), e = { box: g, write: wr, sec: sc, num: nm, full: null };
     layoutInto(e, design, w, hh);
-    const ctl = window.DiaryPage.create({ id: 'ghost', host: wr, label: '' }); ctl.mount(pageId); ctl.setEditable(false);
-    const n = Docs.pageNumber(pageId); nm.textContent = n || ''; nm.hidden = !n;
+    let ctl = null;
+    if (isSec) { const key = Docs.sectionKey(pageId); if (key !== 'pad' && SEC()) SEC().renderInto(sc, key); }
+    else { ctl = window.DiaryPage.create({ id: 'ghost', host: wr, label: '' }); ctl.mount(pageId); ctl.setEditable(false); }
+    const n = Docs.pageNumber(pageId); nm.textContent = n || ''; nm.hidden = !n; decorate(g, pageId);
     const copy = cleanClone(g.cloneNode(true)); copy.style.cssText = ''; copy.style.width = w + 'px'; copy.style.height = hh + 'px';
-    ctl.destroy(); g.remove(); return copy;
+    if (ctl) ctl.destroy(); g.remove(); return copy;
   }
 
   function buildStrips(frontEl, backEl, fw, fh, bw, bh) {                        // 2 x NSTRIP strips, each an overflow-hidden window onto a copy of the page
@@ -254,7 +309,7 @@
   }
 
   /* One full-detail turn (dir = +1 forward / -1 backward). Resolves when the sheet has landed and the editors show the new pages. */
-  function turnOnce(dir) {
+  function turnOnce(dir, o) {
     return new Promise(done => {
       const target = spread + dir, sp = Docs.spread(spread), np = Docs.spread(target);
       const wasEditing = editing; remember(); toolbar.closePop();
@@ -272,9 +327,9 @@
       B3.begin({
         dir, onEnd() {
           if (dir === 1) mountSlot('left', np.left); else mountSlot('right', np.right);
-          spread = target; turnState = null; clearTurnVisuals(); busy = false; updateEdges();
+          spread = target; turnState = null; clearTurnVisuals(); busy = false; applyChapter(); updateEdges(); updateMarks();
           PAGES.forEach(id => pg[id].ctl.setEditable(editing));
-          if (wasEditing && editing && matchMedia('(pointer: fine)').matches) focusPage(dir === 1 ? (pg.left.pageId ? 'left' : 'right') : (pg.right.pageId ? 'right' : 'left'));
+          if (wasEditing && editing && !secNow && matchMedia('(pointer: fine)').matches) focusPage((o && o.side) || (dir === 1 ? (pg.left.pageId ? 'left' : 'right') : (pg.right.pageId ? 'right' : 'left')));
           toolbar.refresh(); fire('spread'); done(true);
         }
       });
@@ -282,7 +337,7 @@
     });
   }
   /* A jump of several spreads: a quick flick of up to 5 sheets (each stands for several), text hidden meanwhile, ending exactly on the target. */
-  async function flickTo(target) {
+  async function flickTo(target, o) {
     const n = target - spread, dir = n > 0 ? 1 : -1, total = Math.abs(n), k = Math.min(total, 5);
     const wasEditing = editing; remember(); toolbar.closePop();
     busy = true; root.classList.add('turning', 'flicking'); PAGES.forEach(id => pg[id].ctl.setEditable(false)); if (doc.activeElement && root.contains(doc.activeElement)) doc.activeElement.blur();
@@ -293,23 +348,56 @@
       await new Promise(res => B3.begin({ dir, quick: true, weight: w, dur: .26, onEnd: res }));
     }
     B3.showSpread(target); mountSpread(target); root.classList.remove('turning', 'flicking'); busy = false;
-    PAGES.forEach(id => pg[id].ctl.setEditable(editing)); updateEdges();
-    if (wasEditing && editing && matchMedia('(pointer: fine)').matches) focusPage(dir === 1 ? (pg.left.pageId ? 'left' : 'right') : (pg.right.pageId ? 'right' : 'left'));
+    PAGES.forEach(id => pg[id].ctl.setEditable(editing)); applyChapter(); updateEdges();
+    if (wasEditing && editing && !secNow && matchMedia('(pointer: fine)').matches) focusPage((o && o.side) || (dir === 1 ? (pg.left.pageId ? 'left' : 'right') : (pg.right.pageId ? 'right' : 'left')));
     toolbar.refresh(); fire('spread'); return true;
   }
 
-  function goTo(target) {
+  function goTo(target, o) {
     if (busy || !B3.ready || !shown) return Promise.resolve(false);
     target = Math.max(0, Math.min(Docs.spreadCount() - 1, Math.round(target)));
     const n = target - spread; if (!n) return Promise.resolve(true);
-    return Math.abs(n) === 1 ? turnOnce(n) : flickTo(target);
+    if (window.DiaryStore && DiaryStore.flush) DiaryStore.flush();             // whatever was typed is on its way to storage before the pages move
+    return Math.abs(n) === 1 ? turnOnce(n, o) : flickTo(target, o);
   }
-  const next = () => (spread < Docs.spreadCount() - 1 ? goTo(spread + 1) : Promise.resolve(false));   // a move that is not possible answers false
-  const prev = () => (spread > 0 ? goTo(spread - 1) : Promise.resolve(false));
+  /* Page by page: only inside the chapter being read (the diary, or one section). A move that is not possible answers false. */
+  const next = () => (spread < range().last ? goTo(spread + 1) : Promise.resolve(false));
+  const prev = () => (spread > range().first ? goTo(spread - 1) : Promise.resolve(false));
+
+  /* ----- chapters: the navigation tabs ----- */
+  const sideOfPage = pid => (Docs.slotOf(pid) % 2 ? 'right' : 'left');
+  function rememberDiaryPlace() {                                              // exactly where the reader is in the diary, so closeSection() can bring them back
+    if (secNow) return;
+    const pick = id => pg[id].pageId && Docs.isDiaryPage(pg[id].pageId) ? { pageId: pg[id].pageId, side: id } : null, a = pick(activeId) || pick(activeId === 'left' ? 'right' : 'left');
+    ret = { spread, pageId: a ? a.pageId : null, side: a ? a.side : activeId };
+  }
+  async function openSection(sid) {
+    const r = Docs.chapterRange(sid); if (busy || !r || !B3.ready || !shown) return false;
+    if (secNow === sid) return true;
+    rememberDiaryPlace();
+    return goTo(r.first);
+  }
+  async function closeSection() {
+    if (busy || !secNow) return false;
+    const r = ret || { spread: 0, pageId: null, side: 'right' };
+    let target = r.pageId ? Docs.spreadOf(r.pageId) : -1; if (target < 0 || Docs.chapterOf(target) !== 'diary') target = Math.min(r.spread, Docs.chapterRange('diary').last);
+    const side = r.pageId && Docs.spreadOf(r.pageId) === target ? sideOfPage(r.pageId) : r.side;
+    const ok = await goTo(target, { side }); if (ok) { setActive(side); fire('return'); } return ok;
+  }
+  /* Go to a page of the diary (from the calendar, a bookmark, a memory ...): the sheets turn there, and the reader may start writing at once. */
+  async function openPage(pid, o) {
+    if (busy || !B3.ready || !shown || !Docs.isDiaryPage(pid)) return false;
+    const target = Docs.spreadOf(pid), side = sideOfPage(pid);
+    const ok = await goTo(target, { side }); if (!ok) return false;
+    setActive(side);
+    if (o && o.edit) { if (!editing) enter(); if (FINE()) focusPage(side, 'end'); }
+    else if (editing && !secNow && FINE()) focusPage(side);
+    fire('open'); return true;
+  }
 
   /* New blank page at the end of the diary, then show it. */
   async function addPage() {
-    if (busy || !B3.ready) return null;
+    if (busy || !B3.ready || secNow) return null;                              // new pages belong to the diary, never to a section
     const id = Docs.addPage(); B3.setSheets(Docs.leafCount());
     const target = Docs.spreadOf(id);
     if (target === spread) {                                                    // the book ended on the back cover: the new page appears on the right
@@ -319,12 +407,19 @@
   }
   Docs.onChange(e => {
     if (e.type === 'settings') { root.classList.toggle('nums-off', !Docs.getSetting('pageNumbers')); fire('settings'); }
+    else if (e.type === 'meta' || e.type === 'extras' || e.type === 'change') { if (shown) updateMarks(); if (e.type !== 'change') fire(e.type, { id: e.id, what: e.what }); }
     else if (e.type === 'pages' || e.type === 'import') {
       if (B3.ready) B3.setSheets(Docs.leafCount());
-      if (!busy) { spread = Math.min(spread, Docs.spreadCount() - 1); mountSpread(spread); if (B3.ready) B3.showSpread(spread); } fire('pages');
+      if (!busy) {
+        /* in a section the sections move when the diary gains or loses pages: stay on the same section page, not on the same number */
+        const keep = secNow ? [pg.left.pageId, pg.right.pageId].find(x => x && x !== Docs.PAD_ID && Docs.isSection(x)) : null, ks = keep ? Docs.spreadOf(keep) : -1;
+        spread = ks >= 0 ? ks : Math.min(spread, Docs.spreadCount() - 1); if (!keep && secNow) spread = Math.min(spread, Docs.chapterRange('diary').last);
+        mountSpread(spread); if (B3.ready) B3.showSpread(spread);
+      } fire('pages');
     }
   });
   root.classList.toggle('nums-off', !Docs.getSetting('pageNumbers'));
+  B3.setPaper(slot => slot > Docs.pageCount);                                  // everything after the diary's last page (the blank leaf, the sections) is plain, unruled paper
 
   /* ---------- the caret at the edge of a page's text (used by the arrow-key page navigation) ---------- */
   function caretEdge() {
@@ -356,8 +451,10 @@
   }
   window.DiaryEditor = {
     enter, exit, text, showSpread, goTo, next, prev, addPage, caretEdge, focusPage, docs: Docs, toolbar, pages: pg, dock, button: btn,
+    openSection, closeSection, openPage, setActive, tabsBox, get range() { return range(); },
+    targetPage() { const p = pg[activeId]; return p && p.pageId && Docs.isDiaryPage(p.pageId) ? p.pageId : null; },
     on(fn) { subs.add(fn); return () => subs.delete(fn); },
-    get editing() { return editing; }, get spread() { return spread; }, get active() { return activeId; }, get busy() { return busy; },   // active = the page the toolbar currently targets
+    get editing() { return editing; }, get section() { return secNow; }, get spread() { return spread; }, get active() { return activeId; }, get busy() { return busy; },   // active = the page the toolbar currently targets
     get spreadCount() { return Docs.spreadCount(); }, get ready() { return shown; },
     debug: on => root.classList.toggle('ed-debug', on !== false)
   };

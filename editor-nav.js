@@ -1,5 +1,7 @@
 /* Diary of — page navigation controls (UI + input). Talks only to window.DiaryEditor and DiaryDocs; owns no content and no 3D.
-   - Dock (bottom): previous | current pages (opens a jump menu) | next | add page | page numbers on/off | Edit.
+   - Dock (bottom): previous | current pages (opens a jump menu) | next | add page | page numbers on/off | (tabs.js: this page's date, mood, favourite, bookmark) | Edit.
+     Backup export / import moved to the Settings section of the book (same DiaryBackup code, nothing duplicated).
+     Page turning is by chapter: inside the diary these controls stay in the diary; inside a section they stay in that section (the tabs change chapter).
    - Edge zones: a click on a page's outer edge turns it (the zones themselves are drawn by editor.js).
    - Keys: Left/Right turn pages whenever the editor does not need them (reading mode, focus outside the text, or the caret already at the very
      end/start of the page's text); PageUp/PageDown always turn.  Touch: a horizontal swipe turns (in edit mode only when it does not start in the text). */
@@ -21,27 +23,28 @@
   const bInd = h('button', 'ed-b ed-pgind'); bInd.type = 'button'; bInd.dataset.tip = 'Go to a page'; bInd.setAttribute('aria-haspopup', 'listbox'); bInd.setAttribute('aria-expanded', 'false');
   const bAdd = mk('ed-addb', ICON.add, 'Add a new page', async () => { const id = await E.addPage(); if (id) announce('Page ' + Docs.pageNumber(id) + ' added'); });
   const bNums = mk('ed-numsb', ICON.nums, 'Page numbers', () => Docs.setSetting('pageNumbers', !Docs.getSetting('pageNumbers')));
-  const bExp = mk('ed-expb', ICON.exp, 'Export diary backup', () => { if (window.DiaryBackup) DiaryBackup.exportFile(); });
-  const bImp = mk('ed-impb', ICON.imp, 'Import diary backup', () => { if (window.DiaryBackup) DiaryBackup.importFile(); });
-  nav.append(bPrev, bInd, bNext, h('i', 'ed-sep'), bAdd, bNums, h('i', 'ed-sep'), bExp, bImp);
+  nav.append(bPrev, bInd, bNext, h('i', 'ed-sep'), bAdd, bNums);
   const live = h('div', 'ed-sr'); live.setAttribute('aria-live', 'polite');
   E.dock.insertBefore(nav, E.button); doc.body.appendChild(live);
   function announce(t) { live.textContent = ''; setTimeout(() => { live.textContent = t; }, 30); }
 
   /* ----- indicator ----- */
+  const SEC_LABEL = id => { const d = Docs.SECTIONS.find(x => x.id === id); return d ? d.label : ''; };
   function labelOf(s) {
+    const ch = Docs.chapterOf(s);
+    if (ch && ch !== 'diary') { const r = Docs.chapterRange(ch); return SEC_LABEL(ch) + (r.last > r.first ? ' ' + (s - r.first + 1) + '/' + (r.last - r.first + 1) : ''); }
     const sp = Docs.spread(s), n = id => (id ? Docs.pageNumber(id) : null), l = n(sp.left), r = n(sp.right);
     if (sp.left === Docs.COVER_ID) return r ? 'Cover \u2013 ' + r : 'Cover';
     return l && r ? l + ' \u2013 ' + r : String(l || r);
   }
   function refresh() {
-    const s = E.spread, last = E.spreadCount - 1, busy = E.busy, ready = E.ready;
-    bInd.innerHTML = '<b>' + labelOf(s) + '</b><span> / ' + Docs.pageCount + '</span>';
-    bInd.setAttribute('aria-label', 'Pages ' + labelOf(s) + ' of ' + Docs.pageCount + '. Open the page list');
-    bPrev.disabled = !ready || busy || s <= 0; bNext.disabled = !ready || busy || s >= last; bAdd.disabled = !ready || busy; bInd.disabled = !ready || busy;
+    const s = E.spread, r = E.range, busy = E.busy, ready = E.ready, sec = !!E.section;
+    bInd.innerHTML = sec ? '<b>' + labelOf(s) + '</b>' : '<b>' + labelOf(s) + '</b><span> / ' + Docs.pageCount + '</span>';
+    bInd.setAttribute('aria-label', sec ? labelOf(s) : 'Pages ' + labelOf(s) + ' of ' + Docs.pageCount + '. Open the page list');
+    bPrev.disabled = !ready || busy || s <= r.first; bNext.disabled = !ready || busy || s >= r.last; bAdd.disabled = !ready || busy || sec; bInd.disabled = !ready || busy || sec;
     const on = !!Docs.getSetting('pageNumbers'); bNums.setAttribute('aria-pressed', on); bNums.classList.toggle('is-on', on);
     bNums.dataset.tip = on ? 'Hide page numbers' : 'Show page numbers'; bNums.setAttribute('aria-label', bNums.dataset.tip);
-    if (!busy && ready) announce('Pages ' + labelOf(s) + ' of ' + Docs.pageCount);
+    if (!busy && ready) announce(sec ? labelOf(s) : 'Pages ' + labelOf(s) + ' of ' + Docs.pageCount);
   }
   E.on(ev => { if (ev.type === 'ready') nav.classList.add('on'); if (ev.type !== 'mode') refresh(); if (menu && !menu.hidden && (ev.type === 'pages' || ev.type === 'spread')) buildMenu(); });
   refresh();
@@ -50,7 +53,7 @@
   let menu = null;
   function buildMenu() {
     menu.textContent = '';
-    for (let s = 0; s < E.spreadCount; s++) {
+    for (let s = 0; s <= E.range.last; s++) {                                      // the diary's spreads (the sections have their own tabs)
       const sp = Docs.spread(s), used = (sp.left && Docs.hasText(sp.left)) || (sp.right && Docs.hasText(sp.right));
       const b = h('button', 'ed-o' + (s === E.spread ? ' is-on' : ''), '<span class="ed-o-l"></span>' + (used ? '<i class="ed-dot" title="has writing"></i>' : '')); b.type = 'button'; b.setAttribute('role', 'option'); b.setAttribute('aria-selected', s === E.spread);
       b.firstChild.textContent = labelOf(s); b.addEventListener('click', () => { closeMenu(); E.goTo(s); }); menu.appendChild(b);

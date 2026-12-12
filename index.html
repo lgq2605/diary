@@ -71,6 +71,7 @@ html[data-theme=night] #start,html[data-theme=night] #hint{color:#f3e9d2;text-sh
 </style>
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="editor.css">
+<link rel="stylesheet" href="sections.css">
 <link rel="stylesheet" href="portal.css">
 </head>
 <body>
@@ -94,8 +95,10 @@ html[data-theme=night] #start,html[data-theme=night] #hint{color:#f3e9d2;text-sh
 <script src="editor-page.js" defer></script>
 <script src="editor-toolbar.js" defer></script>
 <script src="book3d.js" defer></script>
+<script src="sections.js" defer></script>
 <script src="editor.js" defer></script>
 <script src="editor-nav.js" defer></script>
+<script src="tabs.js" defer></script>
 <script src="three.min.js"></script>
 <script src="desk-physics.js"></script>
 <script>
@@ -483,7 +486,7 @@ const RAY=new T.Raycaster(),ptr=new T.Vector2(),hn=$('#hint'),hintSet=(txt,on)=>
 function lockPose(){diary.updateMatrixWorld(true);ll.set(W/2+.2,.3,0).applyMatrix4(diary.matrixWorld);const a=innerWidth/innerHeight,d=M.max(1.7,2.1/(1.063*a));lp.copy(ll).add(tmpV.set(d*.95,d*.5,d*.07));ll.y+=.05}
 function camGo(to,dur){camFrom=camS;camTo=to;camT0=now();camDur=dur}
 function sfx(kind){if(!AC)return;try{if(!NB){NB=AC.createBuffer(1,AC.sampleRate*.8,AC.sampleRate);const d=NB.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=rnd()*2-1}
-const t=AC.currentTime,m=AC.createGain();m.gain.value=.5;m.connect(AC.destination);
+const t=AC.currentTime,m=AC.createGain();m.gain.value=.5*(window.diaryAudioSfx?diaryAudioSfx():1);m.connect(AC.destination);
 const nz=(at,dur,f,q,g,type)=>{const s=AC.createBufferSource(),b=AC.createBiquadFilter(),e=AC.createGain();s.buffer=NB;b.type=type||'bandpass';b.frequency.value=f;b.Q.value=q;e.gain.setValueAtTime(g,t+at);e.gain.exponentialRampToValueAtTime(.0001,t+at+dur);s.connect(b);b.connect(e);e.connect(m);s.start(t+at,0,dur+.05)};
 const tn=(at,dur,f,g,type)=>{const o=AC.createOscillator(),e=AC.createGain();o.type=type||'sine';o.frequency.value=f;e.gain.setValueAtTime(g,t+at);e.gain.exponentialRampToValueAtTime(.0001,t+at+dur);o.connect(e);e.connect(m);o.start(t+at);o.stop(t+at+dur+.05)};
 if(kind=='tick'){nz(0,.04,2600,6,.3);tn(0,.05,1400,.04,'triangle');nz(.05,.03,1800,5,.18)}
@@ -525,7 +528,7 @@ function music(){try{
 const A=AC=new(window.AudioContext||window.webkitAudioContext)(),m=A.createGain(),f=A.createBiquadFilter(),d=A.createDelay(),fb=A.createGain(),wet=A.createGain();
 f.type='lowpass';f.frequency.value=2400;d.delayTime.value=.38;fb.gain.value=.42;wet.gain.value=.35;
 f.connect(m);f.connect(d);d.connect(fb);fb.connect(d);d.connect(wet);wet.connect(m);m.connect(A.destination);
-m.gain.setValueAtTime(0,A.currentTime);m.gain.linearRampToValueAtTime(.5,A.currentTime+4);A.resume();
+m.gain.setValueAtTime(0,A.currentTime);m.gain.linearRampToValueAtTime(.5*(window.diaryAudioMusic?diaryAudioMusic():1),A.currentTime+4);window.DiaryAudioNode=m;A.resume();   /* Settings page: music on/off + volume (sections.js) */
 const hz=n=>440*2**((n-69)/12),ch=[[48,55,59,64],[45,52,55,60],[41,48,52,57],[43,50,55,59]],mel=[[76,79],[72,76],[77,74],[74,79]],B=3.75,q=B/8;
 const note=(n,t,v,len)=>[['triangle',1,1],['sine',2,.25]].forEach(([ty,k,g])=>{const o=A.createOscillator(),e=A.createGain();o.type=ty;o.frequency.value=hz(n)*k;e.gain.setValueAtTime(0,t);e.gain.linearRampToValueAtTime(v*g,t+.012);e.gain.exponentialRampToValueAtTime(.0001,t+len);o.connect(e);e.connect(f);o.start(t);o.stop(t+len+.1)});
 let t=A.currentTime+.4,i=0;

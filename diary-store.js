@@ -1,8 +1,8 @@
 /* Diary of — local persistence (IndexedDB) and photo storage. No server, no account: every visitor's diary lives in their own browser.
 
    DATABASE "diary-of", version 1 (upgrade path: onupgradeneeded runs each step from event.oldVersion, so a later version only adds its own step).
-     meta   (out-of-line key)  'diary' -> { schema, coverId, order:[pageId], settings:{}, savedAt }
-     pages  (keyPath id)       { id, kind:'text', doc:<Tiptap JSON>, updatedAt }
+     meta   (out-of-line key)  'diary' -> { schema, coverId, order:[pageId], settings:{}, extras:{ dailyMood, bookmarks, memories }, savedAt }
+     pages  (keyPath id)       { id, kind:'text', doc:<Tiptap JSON>, updatedAt, date?, mood?, fav? }       <- the optional fields are the entry's date, mood and favourite flag
      assets (keyPath id)       { id, blob, type, name, w, h, bytes, createdAt }      <- photos are Blobs here, never Base64 inside a document
    A Tiptap document refers to a photo only by its stable id: { type:'diaryImage', attrs:{ assetId, nw, nh, width, align, caption } }.
 
@@ -62,7 +62,7 @@
     const live = new Map(snap.pages.map(p => [p.id, p]));
     try {
       const t = db.transaction(['meta', 'pages'], 'readwrite');
-      if (ord || ids.length || gone.length) t.objectStore('meta').put({ schema: snap.schema, coverId: snap.coverId, order: snap.order, settings: snap.settings, savedAt: Date.now() }, 'diary');
+      if (ord || ids.length || gone.length) t.objectStore('meta').put({ schema: snap.schema, coverId: snap.coverId, order: snap.order, settings: snap.settings, extras: snap.extras, savedAt: Date.now() }, 'diary');
       ids.forEach(id => { const rec = live.get(id); if (rec) t.objectStore('pages').put(rec); });
       gone.forEach(id => t.objectStore('pages').delete(id));
       await txDone(t);
@@ -76,7 +76,8 @@
   }
   Docs.onChange(e => {
     if (loading) return;
-    if (e.type === 'change') dirty.add(e.id);
+    if (e.type === 'change' || e.type === 'meta') dirty.add(e.id);
+    else if (e.type === 'extras') orderDirty = true;                                                 // daily moods, bookmarks and memories live in the 'meta' record
     else if (e.type === 'pages') { orderDirty = true; if (e.action === 'remove') { removed.add(e.id); dirty.delete(e.id); } }
     else if (e.type === 'settings') orderDirty = true;
     else if (e.type === 'import') { orderDirty = true; Docs.export().pages.forEach(p => dirty.add(p.id)); }
@@ -97,7 +98,7 @@
       const [meta, recs] = await Promise.all([rq(db.transaction('meta').objectStore('meta').get('diary')), rq(db.transaction('pages').objectStore('pages').getAll())]);
       if (meta && Array.isArray(meta.order) && meta.order.length && meta.order.every(x => typeof x === 'string')) {
         if (Docs.anyText()) { Docs.pageIds().forEach(id => dirty.add(id)); orderDirty = true; }     // the visitor already typed before the load finished: never overwrite it
-        else Docs.import({ schema: Docs.SCHEMA, order: meta.order, settings: meta.settings || {}, pages: recs.filter(r => r && r.doc) });
+        else Docs.import({ schema: Docs.SCHEMA, order: meta.order, settings: meta.settings || {}, extras: meta.extras, pages: recs.filter(r => r && r.doc) });
       } else orderDirty = true;                                                                    // first visit: persist the new book's page ids
     } catch (e) {
       console.error('Diary storage unavailable', e); db = null; status('err', 'Save failed', failText(e));
@@ -107,7 +108,7 @@
   /* delete photos no page refers to any more (removed, replaced or refused ones); anything younger than 10 minutes is kept so undo and fresh inserts are safe */
   async function sweep() {
     try {
-      const used = new Set(); JSON.stringify(Docs.export().pages).replace(/"assetId":"([^"]+)"/g, (m, id) => used.add(id));
+      const used = new Set(); JSON.stringify(Docs.export()).replace(/"assetId":"([^"]+)"/g, (m, id) => used.add(id));      // pages AND memories: a photo kept as a memory is never swept
       const all = await rq(db.transaction('assets').objectStore('assets').getAll()), t = db.transaction('assets', 'readwrite');
       all.forEach(a => { if (!used.has(a.id) && Date.now() - (a.createdAt || 0) > 600000) t.objectStore('assets').delete(a.id); });
       await txDone(t);
@@ -213,7 +214,7 @@
       try {
         if (!db) throw new Error('Browser storage is unavailable, so a backup cannot be restored');
         status('busy', 'Checking backup\u2026'); const b = await readBackup(f);
-        if (!confirm('Replace your current diary with this backup?\n\nBackup: ' + b.diary.order.length + ' pages, ' + b.assets.length + ' photos' + (b.createdAt ? ', saved ' + new Date(b.createdAt).toLocaleDateString() : '') + '.\nEverything in your current diary will be overwritten. Export a backup first if you want to keep it.')) { label.classList.remove('on'); return; }
+        if (!confirm('Replace your current diary with this backup?\n\nBackup: ' + b.diary.order.length + ' pages, ' + ((b.diary.extras && b.diary.extras.memories || []).length ? (b.diary.extras.memories.length + ' memories, ') : '') + (((b.diary.extras && b.diary.extras.bookmarks) || []).length ? (b.diary.extras.bookmarks.length + ' bookmarks, ') : '') + b.assets.length + ' photos' + (b.createdAt ? ', saved ' + new Date(b.createdAt).toLocaleDateString() : '') + '.\nEverything in your current diary will be overwritten. Export a backup first if you want to keep it.')) { label.classList.remove('on'); return; }
         await flush();
         const old = Docs.pageIds(), t = db.transaction('assets', 'readwrite'); t.objectStore('assets').clear(); b.assets.forEach(a => t.objectStore('assets').put(a)); await txDone(t);
         urls.forEach(u => URL.revokeObjectURL(u)); urls.clear();

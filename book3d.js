@@ -16,6 +16,8 @@
      showSpread(s)      instantly show spread s (s sheets on the left)
      begin(opts)        start turning one sheet (forward: dir=+1, backward: dir=-1); opts {dur, weight, quick, manual, onEnd}
      setProgress(p)     (manual mode) pose the sheet at progress p in 0..1;  end() finishes it
+     setPaper(fn)       fn(slot) -> true for pages printed on PLAIN paper (no ruling): the diary's section pages. Slots are DiaryDocs slots (the cover is 0).
+     leftTopCorners(o)  world corners of the top of the left stack (TL,TR,BR,BL), also while that stack is still empty: the navigation tabs sit on it
      leaf               read-only pose of the turning sheet for the overlay: nodes cx/cy (centre line), nx/ny (normals), th (angles)
      surfacePoint(...)  world position of a node of the sheet's visible surface                                                         */
 (() => {
@@ -43,7 +45,7 @@
   };
 
   /* ---------- paper textures (same look as the title page: ivory, speckle, gutter shade, hairline frame, blue-grey rules) ---------- */
-  function paintLeaf(side) {
+  function paintLeaf(side, plain) {
     const c = cvs(512, 680), g = c.getContext('2d'), R = side === 'R', rl = DESIGN[R ? 'leafR' : 'leafL'].rules;
     g.fillStyle = '#f7f0df'; g.fillRect(0, 0, 512, 680);
     for (let i = 0; i < 6000; i++) { g.fillStyle = `rgba(${rnd() < .5 ? '140,110,60' : '255,252,240'},${rnd() * .06})`; g.fillRect(rnd() * 512, rnd() * 680, rnd() * 4 + 1, rnd() * 4 + 1); }
@@ -51,14 +53,14 @@
     gg.addColorStop(0, 'rgba(120,90,50,.2)'); gg.addColorStop(.1, 'rgba(120,90,50,0)'); g.fillStyle = gg; g.fillRect(0, 0, 512, 680);
     g.strokeStyle = 'rgba(150,115,70,.35)'; g.lineWidth = 1.5; g.strokeRect(46, 46, 420, 588);
     g.strokeStyle = 'rgba(120,150,190,.22)'; g.lineWidth = 1;
-    for (let k = 0; k < rl.n; k++) { const y = (rl.y0 + k * rl.step) * 680; g.beginPath(); g.moveTo(rl.x0 * 512, y); g.lineTo(rl.x1 * 512, y); g.stroke(); }
+    if (!plain) for (let k = 0; k < rl.n; k++) { const y = (rl.y0 + k * rl.step) * 680; g.beginPath(); g.moveTo(rl.x0 * 512, y); g.lineTo(rl.x1 * 512, y); g.stroke(); }
     g.strokeStyle = 'rgba(142,42,67,.3)'; g.lineWidth = 1.5;
     [[60, 60, 1, 1], [452, 60, -1, 1], [60, 620, 1, -1], [452, 620, -1, -1]].forEach(([x, y, a, b]) => { g.beginPath(); g.moveTo(x, y + b * 26); g.quadraticCurveTo(x, y, x + a * 26, y); g.stroke(); });
     return c;
   }
 
   let built = false, ready = false;
-  let lfBlk, backEnd, leafMesh, leafGeo, mFront, mBack, mEdge, tR, tL, tLtop, mRtop, mLtop;
+  let lfBlk, backEnd, leafMesh, leafGeo, mFront, mBack, mEdge, tR, tL, tLtop, mRtop, mLtop, tRp, tLp, tLptop, mRtopP, mLtopP, plainFn = null;
   const st = { L: 10, Lr: 10, Ll: 0 };                 // sheets in total / on the right / on the left (fractional while a sheet is in flight)
   const leaf = { active: false, manual: false, dir: 1, p: 0, t0: null, dur: .95, N, g0: G0, Wp: PW, D: PD, t: .034, K: .75,
                  cx: new Float32Array(N + 1), cy: new Float32Array(N + 1), nx: new Float32Array(N + 1), ny: new Float32Array(N + 1), th: new Float32Array(N + 1),
@@ -69,6 +71,9 @@
     tR = tex(paintLeaf('R')); tL = tex(paintLeaf('L'));
     tLtop = tex(paintLeaf('L')); tLtop.center.set(.5, .5); tLtop.rotation = PI;     // the left stack's top face is the cover's flipped face: its texture reads rotated by 180 degrees
     mRtop = std({ map: tR, roughness: .92 }); mLtop = std({ map: tLtop, roughness: .92 });
+    tRp = tex(paintLeaf('R', true)); tLp = tex(paintLeaf('L', true));                 // the same paper without the printed ruling, for the section pages
+    tLptop = tex(paintLeaf('L', true)); tLptop.center.set(.5, .5); tLptop.rotation = PI;
+    mRtopP = std({ map: tRp, roughness: .92 }); mLtopP = std({ map: tLptop, roughness: .92 });
     lfBlk = new T.Mesh(new T.BoxGeometry(PW, 1, PD), [paper2, paper2, paper2, mLtop, paper2, paper2]);
     lfBlk.castShadow = lfBlk.receiveShadow = true; covG.add(lfBlk);
     backEnd = new T.Mesh(new T.PlaneGeometry(W, DD).rotateX(-PI / 2), endM);
@@ -96,6 +101,9 @@
     mFront = std({ map: fpMat.map, roughness: .92 }); mBack = std({ map: tL, roughness: .92 }); mEdge = std({ color: 0xe9dfc8, roughness: .95 });
     leafMesh = new T.Mesh(leafGeo, [mFront, mBack, mEdge]);
     leafMesh.castShadow = leafMesh.receiveShadow = true; leafMesh.frustumCulled = false; leafMesh.visible = false; diary.add(leafMesh);
+    /* An invisible holder keeps every paper material reachable by the Day / Night code (it finds the diary's paper by walking the scene), even while
+       a material is not on any face. */
+    const holder = new T.Mesh(new T.BufferGeometry(), [mRtop, mRtopP, mLtop, mLtopP, mFront, mBack]); holder.visible = false; diary.add(holder);
     built = true;
   }
 
@@ -108,8 +116,11 @@
     backEnd.visible = st.Lr < .0005;
     DS.setFace('left', hl > .0004 ? lfBlk : DS.cover); DS.setFace('right', pgBlk);
   }
-  function rightTop(isTitle) { pgBlk.material[2] = isTitle ? fpMat : mRtop; }
-  function syncTextures() { rightTop(Math.round(st.Ll) === 0 && !leaf.active); }
+  const plainAt = slot => !!(plainFn && plainFn(slot));
+  /* which paper is on top of each stack: rs / ls are the DiaryDocs slots of the page on top of the right / left stack (slot 1 is the printed title page) */
+  function tops(rs, ls) { pgBlk.material[2] = rs === 1 ? fpMat : (plainAt(rs) ? mRtopP : mRtop); lfBlk.material[3] = plainAt(ls) ? mLtopP : mLtop; }
+  function syncTextures() { if (leaf.active) return; const n = Math.round(st.Ll); tops(2 * n + 1, 2 * n); }
+  const setMap = (m, map) => { m.map = map; m.emissiveMap = map; m.needsUpdate = true; };         // keep the night-time glow in step with the picture
 
   /* ---------- the turning sheet ---------- */
   const poseR = below => ({ px: XS, py: BASE + below * leaf.t, phi: 0 });                 // lying on the right, `below` sheets underneath it
@@ -147,24 +158,26 @@
     if (!ready || leaf.active) return false;
     o = o || {}; const dir = o.dir === -1 ? -1 : 1, w = o.weight || 1, reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     leaf.t = tLeaf(st.L); leaf.dir = dir; leaf.K = reduce ? 0 : (o.quick ? .5 : .75); leaf.dur = reduce ? .35 : (o.dur || .95); leaf.t0 = null; leaf.manual = !!o.manual; leaf.onEnd = o.onEnd || null; leaf.weight = w;
-    const Lr0 = st.Lr, Ll0 = st.Ll;
+    const Lr0 = st.Lr, Ll0 = st.Ll; let fS = 1, bS = 2, rS = 1, lS = 0;
     if (dir === 1) {                                                         // the top sheet of the right stack lifts off
       leaf.frontTitle = Math.round(Ll0) === 0;
       st.Lr = Lr0 - w; leaf.A = poseR(st.Lr); leaf.B = poseL(Ll0);
+      fS = 2 * Math.round(Ll0) + 1; bS = 2 * Math.round(Ll0 + w); rS = 2 * Math.round(Ll0 + w) + 1; lS = 2 * Math.round(Ll0);
     } else {                                                                 // the top sheet of the left stack lifts off
       leaf.frontTitle = Math.round(Ll0 - w) === 0;
       st.Ll = Ll0 - w; leaf.A = poseL(st.Ll); leaf.B = poseR(Lr0);
+      fS = 2 * Math.round(Ll0 - w) + 1; bS = 2 * Math.round(Ll0); rS = 2 * Math.round(Ll0) + 1; lS = 2 * Math.round(Ll0 - w);
     }
-    mFront.map = leaf.frontTitle ? fpMat.map : tR; mFront.needsUpdate = true;
+    setMap(mFront, leaf.frontTitle ? fpMat.map : (plainAt(fS) ? tRp : tR)); setMap(mBack, plainAt(bS) ? tLp : tL);
     leaf.active = true; leaf.endLr = dir === 1 ? st.Lr : Lr0 + w; leaf.endLl = dir === 1 ? Ll0 + w : st.Ll;
-    applyStacks(); rightTop(false);                                          // whatever is now on top of the right stack is a plain (not title) page
+    applyStacks(); tops(rS === 1 ? 3 : rS, lS);                              // whatever is now on top of the right stack is never the title page while a sheet is in flight
     leafMesh.visible = true; pose(0); if (!o.quick) sfx('paper');
     return true;
   }
   function end() {
     if (!leaf.active) return;
     st.Lr = leaf.endLr; st.Ll = leaf.endLl; leaf.active = false; leafMesh.visible = false;
-    applyStacks(); rightTop(Math.round(st.Ll) === 0);
+    applyStacks(); syncTextures();
     const cb = leaf.onEnd; leaf.onEnd = null; if (cb) cb();
   }
   function update(t) {
@@ -189,11 +202,23 @@
       update(t);
     };
   }
-  function setSheets(L) { if (!ready) return; st.L = Math.max(1, L); leaf.t = tLeaf(st.L); st.Lr = Math.min(st.L, Math.max(0, st.L - Math.round(st.Ll))); applyStacks(); }
+  function setSheets(L) { if (!ready) return; st.L = Math.max(1, L); leaf.t = tLeaf(st.L); st.Lr = Math.min(st.L, Math.max(0, st.L - Math.round(st.Ll))); applyStacks(); syncTextures(); }
   function showSpread(s) { if (!ready || leaf.active) return; st.Ll = Math.max(0, Math.min(st.L, s)); st.Lr = st.L - st.Ll; applyStacks(); syncTextures(); }
 
+  /* world-space corners of the top of the left stack, ordered like DiaryScene.corners (TL, TR, BR, BL as the reader sees them) */
+  const _inv = new T.Matrix4(), _tv = new T.Vector3();
+  function leftTopCorners(out) {
+    const m = lfBlk, g = m.geometry.parameters, hx = g.width / 2, hy = g.height / 2, hz = g.depth / 2;
+    m.updateWorldMatrix(true, false); diary.updateWorldMatrix(true, false); _inv.copy(diary.matrixWorld).invert();
+    const wy = y => _tv.set(0, y, 0).applyMatrix4(m.matrixWorld).y, y = wy(hy) >= wy(-hy) ? hy : -hy;
+    const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sz]) => { const p = new T.Vector3(sx * hx, y, sz * hz).applyMatrix4(m.matrixWorld); return { p, l: p.clone().applyMatrix4(_inv) }; });
+    c.sort((a, b) => a.l.z - b.l.z); const top = c.slice(0, 2).sort((a, b) => a.l.x - b.l.x), bot = c.slice(2).sort((a, b) => a.l.x - b.l.x);
+    [top[0], top[1], bot[1], bot[0]].forEach((q, i) => out[i].copy(q.p)); return out;
+  }
+  function setPaper(fn) { plainFn = typeof fn === 'function' ? fn : null; if (ready) syncTextures(); }
+
   window.Book3D = {
-    DESIGN, G0, PW, PD, N, init, setSheets, showSpread, begin, end, surfacePoint,
+    DESIGN, G0, PW, PD, N, init, setSheets, showSpread, begin, end, surfacePoint, setPaper, leftTopCorners,
     setProgress: p => { if (leaf.active) pose(clamp01(p)); },
     leaf, get ready() { return ready; }, get busy() { return leaf.active; },
     get state() { return { L: st.L, Lr: st.Lr, Ll: st.Ll, thickness: tLeaf(st.L) }; },
