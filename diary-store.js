@@ -16,8 +16,20 @@
   const MAX_FILE = 25 * 1024 * 1024, MAX_EDGE = 1600, KEEP_ORIGINAL_UNDER = 900 * 1024;
   const TYPES = /^image\/(jpeg|png|webp|gif|avif|bmp)$/;
 
-  let db = null, loading = true, timer = 0, retryTimer = 0, writing = false, again = false, orderDirty = false;
-  const dirty = new Set(), removed = new Set(), urls = new Map();
+  /* "Dirty" marks carry a version. A save writes a snapshot and afterwards clears only the marks whose version it actually wrote: a page edited WHILE the
+     write was in flight keeps its mark and is saved by the next flush. (Clearing by id, as before, silently dropped the last keystrokes typed during a save.) */
+  let verSeq = 0;
+  class Marks {
+    constructor() { this.m = new Map(); }
+    add(id) { this.m.set(id, ++verSeq); }
+    delete(id) { this.m.delete(id); }
+    get size() { return this.m.size; }
+    [Symbol.iterator]() { return this.m.keys(); }
+    snapshot() { return new Map(this.m); }
+    clearIf(snap) { snap.forEach((v, id) => { if (this.m.get(id) === v) this.m.delete(id); }); }
+  }
+  let db = null, loading = true, timer = 0, retryTimer = 0, writing = false, again = false, orderV = 0, assetsTouched = false, sweepTimer = 0;   // orderV: version of the unsaved order/extras/settings (0 = saved)
+  const dirty = new Marks(), removed = new Marks(), urls = new Map();
 
   /* ---------- tiny status label: Saving… / Saved / Save failed ---------- */
   const label = document.createElement('div'); label.className = 'ed-save'; label.setAttribute('role', 'status'); label.setAttribute('aria-live', 'polite');
@@ -54,11 +66,11 @@
   async function flush() {
     clearTimeout(timer); timer = 0;
     if (loading) return;
-    if (!db) { if (dirty.size || orderDirty || removed.size) status('err', 'Save failed', 'Browser storage is unavailable — your writing is only kept until you close this tab.'); return; }
+    if (!db) { if (dirty.size || orderV || removed.size) status('err', 'Save failed', 'Browser storage is unavailable — your writing is only kept until you close this tab.'); return; }
     if (writing) { again = true; return; }
-    if (!dirty.size && !orderDirty && !removed.size) return;
+    if (!dirty.size && !orderV && !removed.size) return;
     writing = true;
-    const snap = Docs.export(), ids = [...dirty], gone = [...removed], ord = orderDirty;
+    const snap = Docs.export(), ids = [...dirty], gone = [...removed], ord = orderV, snapD = dirty.snapshot(), snapR = removed.snapshot();
     const live = new Map(snap.pages.map(p => [p.id, p]));
     try {
       const t = db.transaction(['meta', 'pages'], 'readwrite');
@@ -66,9 +78,9 @@
       ids.forEach(id => { const rec = live.get(id); if (rec) t.objectStore('pages').put(rec); });
       gone.forEach(id => t.objectStore('pages').delete(id));
       await txDone(t);
-      ids.forEach(id => dirty.delete(id)); gone.forEach(id => removed.delete(id)); if (ord) orderDirty = false;
+      dirty.clearIf(snapD); removed.clearIf(snapR); if (orderV === ord) orderV = 0;                // only what this write contained is now saved
       clearTimeout(retryTimer); retryTimer = 0;
-      if (dirty.size || removed.size || orderDirty) schedule(); else status('ok', 'Saved', '', 1800);
+      if (dirty.size || removed.size || orderV) schedule(); else { status('ok', 'Saved', '', 1800); if (assetsTouched) planSweep(); }
     } catch (e) {
       console.error('Diary save failed', e); status('err', 'Save failed', failText(e));
       clearTimeout(retryTimer); retryTimer = setTimeout(flush, RETRY);
@@ -77,14 +89,14 @@
   Docs.onChange(e => {
     if (loading) return;
     if (e.type === 'change' || e.type === 'meta') dirty.add(e.id);
-    else if (e.type === 'extras') orderDirty = true;                                                 // daily moods, bookmarks and memories live in the 'meta' record
-    else if (e.type === 'pages') { orderDirty = true; if (e.action === 'remove') { removed.add(e.id); dirty.delete(e.id); } }
-    else if (e.type === 'settings') orderDirty = true;
-    else if (e.type === 'import') { orderDirty = true; Docs.export().pages.forEach(p => dirty.add(p.id)); }
+    else if (e.type === 'extras') orderV = ++verSeq;                                                 // daily moods, bookmarks and memories live in the 'meta' record
+    else if (e.type === 'pages') { orderV = ++verSeq; if (e.action === 'remove') { removed.add(e.id); dirty.delete(e.id); } }
+    else if (e.type === 'settings') orderV = ++verSeq;
+    else if (e.type === 'import') { orderV = ++verSeq; Docs.export().pages.forEach(p => dirty.add(p.id)); }
     else return;
     schedule();
   });
-  const flushNow = () => { if (timer || dirty.size || orderDirty || removed.size) flush(); };
+  const flushNow = () => { if (timer || dirty.size || orderV || removed.size) flush(); };
   addEventListener('pagehide', flushNow); addEventListener('beforeunload', flushNow);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushNow(); });
   const hook = () => { if (window.DiaryEditor && DiaryEditor.on) DiaryEditor.on(e => { if (e.type === 'spread' || e.type === 'mode' || e.type === 'pages') flushNow(); }); else setTimeout(hook, 400); };
@@ -97,15 +109,17 @@
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       const [meta, recs] = await Promise.all([rq(db.transaction('meta').objectStore('meta').get('diary')), rq(db.transaction('pages').objectStore('pages').getAll())]);
       if (meta && Array.isArray(meta.order) && meta.order.length && meta.order.every(x => typeof x === 'string')) {
-        if (Docs.anyText()) { Docs.pageIds().forEach(id => dirty.add(id)); orderDirty = true; }     // the visitor already typed before the load finished: never overwrite it
+        if (Docs.anyText()) { Docs.pageIds().forEach(id => dirty.add(id)); orderV = ++verSeq; }     // the visitor already typed before the load finished: never overwrite it
         else Docs.import({ schema: Docs.SCHEMA, order: meta.order, settings: meta.settings || {}, extras: meta.extras, pages: recs.filter(r => r && r.doc) });
-      } else orderDirty = true;                                                                    // first visit: persist the new book's page ids
+      } else orderV = ++verSeq;                                                                    // first visit: persist the new book's page ids
     } catch (e) {
       console.error('Diary storage unavailable', e); db = null; status('err', 'Save failed', failText(e));
       Docs.pageIds().forEach(id => dirty.add(id));
-    } finally { loading = false; if (db && (orderDirty || dirty.size)) schedule(); if (db) setTimeout(sweep, 4000); }
+    } finally { loading = false; if (db && (orderV || dirty.size)) schedule(); if (db) setTimeout(sweep, 4000); }
   }
   /* delete photos no page refers to any more (removed, replaced or refused ones); anything younger than 10 minutes is kept so undo and fresh inserts are safe */
+  /* a photo that was replaced or removed during this visit becomes an orphan: sweep again once it is older than the 10-minute undo window (and once the save is done) */
+  function planSweep() { assetsTouched = false; clearTimeout(sweepTimer); sweepTimer = setTimeout(() => { if (db && !writing) sweep(); }, 10 * 60 * 1000 + 15000); }
   async function sweep() {
     try {
       const used = new Set(); JSON.stringify(Docs.export()).replace(/"assetId":"([^"]+)"/g, (m, id) => used.add(id));      // pages AND memories: a photo kept as a memory is never swept
@@ -131,6 +145,7 @@
   async function putAsset(file) {
     if (!db) throw new Error('Photos cannot be stored: browser storage is unavailable');
     const p = await prepare(file), id = uid();
+    assetsTouched = true;
     try {
       const t = db.transaction('assets', 'readwrite'); t.objectStore('assets').put({ id, blob: p.blob, type: p.blob.type, name: file.name || 'photo', w: p.w, h: p.h, bytes: p.blob.size, createdAt: Date.now() });
       await txDone(t);
@@ -227,7 +242,7 @@
   }
 
   const loadingDone = init();
-  window.DiaryStore = { ready: loadingDone, flush, assetURL, putAsset, deleteAsset, notice: say, status: () => ({ saved: !dirty.size && !orderDirty && !removed.size, available: !!db }) };
+  window.DiaryStore = { ready: loadingDone, flush, assetURL, putAsset, deleteAsset, notice: say, status: () => ({ saved: !dirty.size && !orderV && !removed.size, available: !!db }) };
   window.DiaryBackup = { exportFile, importFile };
   window.DiaryImages = { insertFiles, pick, choose, imageFiles };
 })();

@@ -59,11 +59,21 @@
       });
       lastGood = editor.state; lastGoodH = height(); measure();
     }
-    function destroy() { if (editor) { editor.destroy(); editor = null; } host.textContent = ''; full = false; }
+    /* Take whatever the editor shows into the document RIGHT NOW. While an IME composition (Vietnamese Telex/VNI, CJK) is running, onUpdate only measures and the
+       real save waits for compositionend + a timer; if the editor were rebuilt in between (a page turn, a tab) that last syllable would be lost. The same overflow
+       rule as guard() applies: a state that does not fit is put back to the last good one instead of being saved. */
+    function commit() {
+      if (!editor || !pageId || Docs.slotOf(pageId) < 0) return;                 // (a page that was removed must not be written back)
+      const h = height(), cap = host.clientHeight;
+      if (cap > 0 && h > cap + EPS && h > lastGoodH + EPS) { editor.view.updateState(lastGood); measure(); return; }
+      const cur = editor.getJSON();
+      if (JSON.stringify(cur) !== JSON.stringify(Docs.get(pageId))) { lastGood = editor.state; lastGoodH = height(); Docs.set(pageId, cur, o.id); }
+    }
+    function destroy() { commit(); if (editor) { editor.destroy(); editor = null; } host.textContent = ''; full = false; }
     host.addEventListener('compositionend', () => setTimeout(() => { if (editor) guard(); }, 0));
 
     return {
-      id: o.id, mount, destroy,
+      id: o.id, mount, destroy, commit,
       get editor() { return editor; }, get pageId() { return pageId; }, get editable() { return editable; },
       isFull: () => full, recheck: () => editor && measure(),
       setEditable(b) {

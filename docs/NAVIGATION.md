@@ -8,3 +8,7 @@ The book continues after the diary's own pages with five chapters: Calendar (2 s
 - **Content** (`sections.js`), **tabs and page tools** (`tabs.js`), **styling** (`sections.css`).
 - Memories are only ever added by hand (date popover in the dock, or the heart in the photo toolbar).
 - Export / import of backups moved from the dock to Settings; music and sound preferences are stored in localStorage (`diary-audio`).
+
+## Bookmarks in the book (Task 1)
+
+Page bookmarks are drawn as real ribbons (see `docs/EDITING.md`, "Task 1"), not as a mark on the page: one per bookmark, lying on its page and hanging out of the bottom edge of the right stack (page still ahead) or the left stack (page already turned), riding on the sheet while it turns. They never use the far-left outer edge, which belongs to the five chapter tabs. The tabs appear with the left page, as the cover lands, but only react once the camera has settled (`DiaryEditor.ready`). Returning from a chapter restores the exact writing page and its unsaved text without any open/close animation (verified).

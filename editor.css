@@ -40,7 +40,10 @@
 
 /* ---------- the page surfaces ---------- */
 .ed-root{position:fixed;inset:0;z-index:20;pointer-events:none;overflow:hidden;visibility:hidden}
-.ed-root.shown{visibility:visible}                                  /* shown in reading mode too: the written text is part of the diary */
+.ed-root{opacity:0;transition:opacity .7s ease}                        /* the writing layer fades in while the cover is still settling and the camera zooms: the text is on the page as soon as the page is free */
+.ed-root.shown{visibility:visible;opacity:1}
+.ed-page.is-away,.ed-tabs.is-away{visibility:hidden}                   /* a page that cannot be placed yet (the cover's inside, seen edge-on) is never drawn at the wrong place */
+@media (prefers-reduced-motion:reduce){.ed-root{transition:none}}                                  /* shown in reading mode too: the written text is part of the diary */
 /* Each .ed-page is sized by editor.js to the page's size on screen and then warped onto the paper with matrix3d. */
 .ed-page{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform;pointer-events:none;border-radius:2px;
   transition:box-shadow .35s ease,background .35s ease,opacity .2s ease}

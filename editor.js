@@ -35,7 +35,7 @@
   dock.appendChild(btn);
 
   const pg = {};
-  let activeId = 'right', spread = 0, editing = false, shown = false, dead = false, busy = false, turnState = null;
+  let activeId = 'right', spread = 0, editing = false, shown = false, live = false, dead = false, busy = false, turnState = null;
   const subs = new Set(), selMap = new Map();          // selMap: remembered caret per page id
   const fire = (type, data) => subs.forEach(fn => { try { fn(Object.assign({ type }, data)); } catch (e) { console.error(e); } });
   const SEC = () => window.DiarySections, FINE = () => matchMedia('(pointer: fine)').matches;
@@ -137,25 +137,47 @@
     const w = (d * hh - e * g) * X + (b * g - a * hh) * Y + (a * e - b * d);
     return [((e - f * hh) * X + (c * hh - b) * Y + (b * f - c * e)) / w, ((f * g - d) * X + (a - c * g) * Y + (c * d - a * f)) / w];
   }
+  /* Nothing to do while the camera and the pages' surfaces have not moved since the last placement (most frames of a resting diary): the page boxes keep
+     their transforms, and no matrices, strings or layout reads are produced. */
+  const lsig = new Float64Array(5 * 16 + 2); let lsigOk = false, lfm = null;
+  function sceneMoved() {
+    let i = 0, ch = !lsigOk;
+    const put = (a, n) => { for (let k = 0; k < n; k++, i++) if (lsig[i] !== a[k]) { lsig[i] = a[k]; ch = true; } };
+    put(C.matrixWorld.elements, 16); put(C.projectionMatrix.elements, 16); put(DS.face('left').matrixWorld.elements, 16); put(DS.face('right').matrixWorld.elements, 16);
+    if (B3.ready) { if (!lfm) lfm = B3.stacks().left; put(lfm.matrixWorld.elements, 16); } else i += 16;
+    lsig[i++] = innerWidth; lsig[i] = innerHeight;
+    lsigOk = true; return ch;
+  }
+  /* While the cover swings open its inside (the left page) is first seen almost edge-on: the left page and the tabs, which ride on it, are shown from the
+     moment it is nearly down, the right page as soon as the cover has left it. A page that cannot be placed is hidden, never left where it was. */
+  const SHOW_RIGHT = Math.PI * .53, SHOW_LEFT = 2.55;
+  const away = (el, b) => { if (b !== el._away) { el._away = b; el.classList.toggle('is-away', b); } };
   function layout() {
     if (Math.abs(C.aspect - innerWidth / innerHeight) > .002) return;          // the scene has not caught up with a resize yet: keep the last placement
+    let unplaced = false; for (let k = 0; k < PAGES.length; k++) { const p = pg[PAGES[k]]; if (p.pageId && !p.box.hidden && (!p.tf || !p.w)) { unplaced = true; break; } }
+    if (!sceneMoved() && !unplaced) return;
     C.updateMatrixWorld();
+    const settled = DS.isSettled ? DS.isSettled() : true, ang = DS.coverAngle === undefined ? Math.PI : DS.coverAngle;
+    const tol = settled ? .01 : .07;                                           // while the camera moves the text is only re-set when the page has grown 7%: the transform scales it in between
     for (const id of PAGES) {
       const p = pg[id]; if (p.box.hidden || !p.pageId) continue;
+      if (!settled && ang < (id === 'left' ? SHOW_LEFT : SHOW_RIGHT)) { away(p.box, true); continue; }
       const q = project(id);
       const w = (dist(q[0], q[1]) + dist(q[3], q[2])) / 2, hh = (dist(q[0], q[3]) + dist(q[1], q[2])) / 2;
-      if (!(w > 8 && hh > 8)) continue;
-      if (!p.w || Math.abs(w - p.w) > p.w * .01 || Math.abs(hh - p.h) > p.h * .01) resize(p, Math.round(w), Math.round(hh));
-      const m = homography(q, p.w, p.h); if (!m) continue;
+      if (!(w > 8 && hh > 8)) { away(p.box, true); continue; }
+      if (!p.w || Math.abs(w - p.w) > p.w * tol || Math.abs(hh - p.h) > p.h * tol) resize(p, Math.round(w), Math.round(hh));
+      const m = homography(q, p.w, p.h); if (!m) { away(p.box, true); continue; }
       p.hm = m; const tf = css3d(m);
       if (tf !== p.tf) { p.tf = tf; p.box.style.transform = tf; }
+      away(p.box, false);
     }
     if (B3.ready) {                                                            // the navigation tabs ride on the top of the left stack, wherever it is
+      if (!settled && ang < SHOW_LEFT) { away(tabsBox, true); return; }
       B3.leftTopCorners(P4); const q = P4.map(v => toScreen(v)), w = (dist(q[0], q[1]) + dist(q[3], q[2])) / 2, hh = (dist(q[0], q[3]) + dist(q[1], q[2])) / 2;
       if (w > 8 && hh > 8) {
-        if (!tb.w || Math.abs(w - tb.w) > tb.w * .01 || Math.abs(hh - tb.h) > tb.h * .01) { tb.w = Math.round(w); tb.h = Math.round(hh); tabsBox.style.width = tb.w + 'px'; tabsBox.style.height = tb.h + 'px'; fire('tabs', { w: tb.w, h: tb.h }); }
-        const m = homography(q, tb.w, tb.h); if (m) { const tf = css3d(m); if (tf !== tb.tf) { tb.tf = tf; tabsBox.style.transform = tf; } }
-      }
+        if (!tb.w || Math.abs(w - tb.w) > tb.w * tol || Math.abs(hh - tb.h) > tb.h * tol) { tb.w = Math.round(w); tb.h = Math.round(hh); tabsBox.style.width = tb.w + 'px'; tabsBox.style.height = tb.h + 'px'; fire('tabs', { w: tb.w, h: tb.h }); }
+        const m = homography(q, tb.w, tb.h); if (m) { const tf = css3d(m); if (tf !== tb.tf) { tb.tf = tf; tabsBox.style.transform = tf; } away(tabsBox, false); } else away(tabsBox, true);
+      } else away(tabsBox, true);
     }
   }
 
@@ -172,20 +194,19 @@
     if (secNow) toolbar.hide(); else if (editing) toolbar.show();
     return changed;
   }
-  /* The entry's date, mood and favourite flag are written small at the top of the page, and a bookmarked page wears a ribbon. Drawn from the data each time
+  /* The entry's date, mood and favourite flag are written small at the top of the page. Drawn from the data each time
      (never typed into the text); the same function dresses the off-screen copies that are carried on a turning sheet. */
   function decorate(box, pageId) {
     const live = !!pageId && Docs.isDiaryPage(pageId), m = live ? Docs.meta(pageId) : null, S = SEC();
-    let hd = box.querySelector(':scope > .ed-hd'), rib = box.querySelector(':scope > .ed-rib');
+    let hd = box.querySelector(':scope > .ed-hd');
     const show = live && (Docs.hasContent(pageId) || m.mood || m.fav || m.date);
     if (show) {
       if (!hd) { hd = h('div', 'ed-hd'); box.insertBefore(hd, box.firstChild); }
       hd.innerHTML = '<span class="d">' + (m.date && S ? S.fmtShort(m.date) : '') + '</span>' + (m.mood && S ? S.glyph(m.mood, 'hd') : '') + (m.fav && S ? S.star(true) : ''); hd.hidden = false;
     } else if (hd) hd.hidden = true;
-    const bm = live && Docs.isBookmarked(pageId);
-    if (bm) { if (!rib) { rib = h('div', 'ed-rib'); box.insertBefore(rib, box.firstChild); } rib.hidden = false; } else if (rib) rib.hidden = true;
+    const old = box.querySelector(':scope > .ed-rib'); if (old) old.remove();                              // (bookmarks are real ribbons in the 3D scene now: book3d.js)
   }
-  const markSig = p => (p.pageId && Docs.isDiaryPage(p.pageId) ? JSON.stringify([Docs.meta(p.pageId), Docs.hasContent(p.pageId), Docs.isBookmarked(p.pageId)]) : '');
+  const markSig = p => (p.pageId && Docs.isDiaryPage(p.pageId) ? JSON.stringify([Docs.meta(p.pageId), Docs.hasContent(p.pageId)]) : '');
   function updateMarks() { PAGES.forEach(id => { const p = pg[id], sg = markSig(p); if (sg !== p.sig) { p.sig = sg; decorate(p.box, p.pageId); } }); }
   function setActive(id) { if (!pg[id]) return; if (activeId !== id) { activeId = id; fire('active'); } PAGES.forEach(k => pg[k].box.classList.toggle('is-target', k === id && !!pg[k].pageId && Docs.isDiaryPage(pg[k].pageId))); }
 
@@ -200,6 +221,7 @@
     else { p.ctl.mount(pageId); p.ctl.setEditable(editing && !busy); }
     updateNum(p); p.sig = markSig(p); decorate(p.box, pageId); setActive(activeId);
   }
+  const commitAll = () => PAGES.forEach(id => { const c = pg[id].ctl; if (c.commit) c.commit(); });
   function remember() { PAGES.forEach(id => { const p = pg[id]; if (p.pageId) { const s = p.ctl.getSelection(); if (s) selMap.set(p.pageId, s); } }); }
   function mountSpread(s) {
     spread = s; const sp = Docs.spread(s);
@@ -220,7 +242,7 @@
     if (!editing) return;
     editing = false;
     const had = root.contains(doc.activeElement) || toolbar.el.contains(doc.activeElement);
-    remember(); PAGES.forEach(id => pg[id].ctl.setEditable(false)); root.classList.remove('on'); toolbar.hide();
+    commitAll(); remember(); PAGES.forEach(id => pg[id].ctl.setEditable(false)); root.classList.remove('on'); toolbar.hide();
     btn.setAttribute('aria-pressed', 'false'); btn.setAttribute('aria-label', 'Edit the diary'); btn.title = 'Edit the diary'; label.textContent = 'Edit';
     if (had) btn.focus({ preventScroll: true });
     fire('mode');
@@ -354,9 +376,10 @@
   }
 
   function goTo(target, o) {
-    if (busy || !B3.ready || !shown) return Promise.resolve(false);
+    if (busy || !B3.ready || !live) return Promise.resolve(false);
     target = Math.max(0, Math.min(Docs.spreadCount() - 1, Math.round(target)));
     const n = target - spread; if (!n) return Promise.resolve(true);
+    commitAll();                                                               // text still being composed (Telex / VNI / IME) is taken into the document first
     if (window.DiaryStore && DiaryStore.flush) DiaryStore.flush();             // whatever was typed is on its way to storage before the pages move
     return Math.abs(n) === 1 ? turnOnce(n, o) : flickTo(target, o);
   }
@@ -372,7 +395,7 @@
     ret = { spread, pageId: a ? a.pageId : null, side: a ? a.side : activeId };
   }
   async function openSection(sid) {
-    const r = Docs.chapterRange(sid); if (busy || !r || !B3.ready || !shown) return false;
+    const r = Docs.chapterRange(sid); if (busy || !r || !B3.ready || !live) return false;
     if (secNow === sid) return true;
     rememberDiaryPlace();
     return goTo(r.first);
@@ -386,7 +409,7 @@
   }
   /* Go to a page of the diary (from the calendar, a bookmark, a memory ...): the sheets turn there, and the reader may start writing at once. */
   async function openPage(pid, o) {
-    if (busy || !B3.ready || !shown || !Docs.isDiaryPage(pid)) return false;
+    if (busy || !B3.ready || !live || !Docs.isDiaryPage(pid)) return false;
     const target = Docs.spreadOf(pid), side = sideOfPage(pid);
     const ok = await goTo(target, { side }); if (!ok) return false;
     setActive(side);
@@ -405,7 +428,20 @@
     }
     updateEdges(); fire('pages'); await goTo(target); return id;
   }
+  function syncBookmarks() {
+    if (!B3.setBookmarks) return;
+    B3.setBookmarks(Docs.bookmarks().map(b => ({ id: b.id, pageId: b.pageId, slot: Docs.slotOf(b.pageId) })));
+  }
+  {
+    const app = doc.getElementById('app'), coarse = matchMedia('(pointer: coarse)');
+    const pick = e => (live && !busy && !(window.DiaryPortal && DiaryPortal.busy) && B3.pickBookmark ? B3.pickBookmark(e.clientX, e.clientY, coarse.matches ? 26 : 14) : null);
+    if (app) {
+      app.addEventListener('pointermove', e => { if (e.pointerType !== 'touch' && pick(e)) app.style.cursor = 'pointer'; });      // (the scene's own handler has just set the default cursor)
+      app.addEventListener('click', e => { const b = pick(e); if (b && b.pageId) openPage(b.pageId); });
+    }
+  }
   Docs.onChange(e => {
+    if (e.type === 'extras' || e.type === 'pages' || e.type === 'import') syncBookmarks();
     if (e.type === 'settings') { root.classList.toggle('nums-off', !Docs.getSetting('pageNumbers')); fire('settings'); }
     else if (e.type === 'meta' || e.type === 'extras' || e.type === 'change') { if (shown) updateMarks(); if (e.type !== 'change') fire(e.type, { id: e.id, what: e.what }); }
     else if (e.type === 'pages' || e.type === 'import') {
@@ -437,10 +473,16 @@
   }
   DS.frame = () => {
     try {
-      if (!shown && (DS.isSettled ? DS.isSettled() : DS.isOpen())) {          // the diary has opened and the camera has settled: show the text and the controls
-        shown = true; B3.init(Docs.leafCount()); mountSpread(0); B3.showSpread(0); layout(); root.classList.add('shown'); btn.hidden = false; requestAnimationFrame(() => { btn.classList.add('on'); dock.classList.add('on'); fire('ready'); });
+      const settled = DS.isSettled ? DS.isSettled() : DS.isOpen();
+      /* The writing layer appears as soon as the opening cover frees the pages (and keeps following the camera through the whole zoom), instead of popping in
+         when the zoom has finished. The controls (Edit, tabs, page turning, the dock) only come alive once the camera has settled. */
+      if (!shown && (settled || (DS.coverAngle !== undefined && DS.coverAngle >= SHOW_RIGHT))) {
+        shown = true; B3.init(Docs.leafCount()); syncBookmarks(); mountSpread(0); B3.showSpread(0); layout(); root.classList.add('shown');
       }
       if (shown) { layout(); if (turnState) leafFrame(); }                      // reading mode shows the text too, so it must stay registered
+      if (shown && !live && settled) {
+        live = true; layout(); btn.hidden = false; requestAnimationFrame(() => { btn.classList.add('on'); dock.classList.add('on'); fire('ready'); });
+      }
     } catch (err) { fail(err); }
   };
 
@@ -455,7 +497,7 @@
     targetPage() { const p = pg[activeId]; return p && p.pageId && Docs.isDiaryPage(p.pageId) ? p.pageId : null; },
     on(fn) { subs.add(fn); return () => subs.delete(fn); },
     get editing() { return editing; }, get section() { return secNow; }, get spread() { return spread; }, get active() { return activeId; }, get busy() { return busy; },   // active = the page the toolbar currently targets
-    get spreadCount() { return Docs.spreadCount(); }, get ready() { return shown; },
+    get spreadCount() { return Docs.spreadCount(); }, get ready() { return live; },
     debug: on => root.classList.toggle('ed-debug', on !== false)
   };
 })();

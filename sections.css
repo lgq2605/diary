@@ -124,14 +124,11 @@
 .vol{display:flex;align-items:center;gap:.8em;margin:.1em 0 .4em 1.65em;font-size:.88em;color:rgba(107,69,40,.85)}
 .vol input{flex:1;min-width:0;accent-color:#8e2a43;height:1.4em}
 
-/* ---------- entry marks on a diary page: date, mood, favourite at the top; a ribbon for a bookmarked page ---------- */
+/* ---------- entry marks on a diary page: date, mood, favourite at the top (a bookmarked page has a real ribbon in the 3D scene: book3d.js) ---------- */
 .ed-hd{position:absolute;top:7.9%;left:10.5%;right:10.5%;display:flex;align-items:center;gap:.5em;font:italic 600 var(--hfs,11px)/1 'Cormorant Garamond',Georgia,serif;letter-spacing:.04em;color:rgba(107,69,40,.74);pointer-events:none;-webkit-user-select:none;user-select:none}
 .ed-hd[hidden]{display:none}
 .ed-page[data-page="right"] .ed-hd{justify-content:flex-end}
 .ed-hd svg{width:1.25em;height:1.25em;flex:none}.ed-hd .ic-star{color:#a0526a}
-.ed-rib{position:absolute;top:-.5%;width:3.7%;height:9.4%;pointer-events:none;background:linear-gradient(90deg,#7b2a3e,#9b384f 50%,#7b2a3e);clip-path:polygon(0 0,100% 0,100% 100%,50% 82%,0 100%)}
-.ed-rib[hidden]{display:none}
-.ed-page[data-page="left"] .ed-rib{left:14%}.ed-page[data-page="right"] .ed-rib{right:14%}
 .ed-page.is-target .ed-num{color:rgba(142,42,67,.85)}
 
 /* ---------- page tools (dock) ---------- */
