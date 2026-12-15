@@ -1,7 +1,12 @@
-/* Diary of — local persistence (IndexedDB) and photo storage. No server, no account: every visitor's diary lives in their own browser.
+/* Diary of — local persistence (IndexedDB) and photo storage: the fast local cache and offline copy of a diary. The cloud copy (Supabase) is kept by cloud-store.js,
+   which calls DiaryStore.attach() once the physical lock has been opened (never before: a diary is only loaded after its Diary Code + passcode were accepted).
 
-   DATABASE "diary-of", version 1 (upgrade path: onupgradeneeded runs each step from event.oldVersion, so a later version only adds its own step).
+   ONE DATABASE PER DIARY. A diary opened by its Diary Code lives in the database "diary-of--<CODE>"; the single database "diary-of" is what earlier versions
+   used (before Diary Codes existed) and is only read, to offer moving that diary into a new one.
+
+   DATABASE "diary-of--<CODE>", version 1 (upgrade path: onupgradeneeded runs each step from event.oldVersion, so a later version only adds its own step).
      meta   (out-of-line key)  'diary' -> { schema, coverId, order:[pageId], settings:{}, extras:{ dailyMood, bookmarks, memories }, savedAt }
+                                'outbox' -> what still has to reach the cloud (cloud-store.js; this file never reads it)
      pages  (keyPath id)       { id, kind:'text', doc:<Tiptap JSON>, updatedAt, date?, mood?, fav? }       <- the optional fields are the entry's date, mood and favourite flag
      assets (keyPath id)       { id, blob, type, name, w, h, bytes, createdAt }      <- photos are Blobs here, never Base64 inside a document
    A Tiptap document refers to a photo only by its stable id: { type:'diaryImage', attrs:{ assetId, nw, nh, width, align, caption } }.
@@ -12,7 +17,7 @@
 (() => {
   'use strict';
   const Docs = window.DiaryDocs; if (!Docs) return;
-  const DB_NAME = 'diary-of', DB_VER = 1, DEBOUNCE = 700, RETRY = 5000;
+  const LEGACY_DB = 'diary-of', DB_VER = 1, DEBOUNCE = 700, RETRY = 5000;
   const MAX_FILE = 25 * 1024 * 1024, MAX_EDGE = 1600, KEEP_ORIGINAL_UNDER = 900 * 1024;
   const TYPES = /^image\/(jpeg|png|webp|gif|avif|bmp)$/;
 
@@ -28,8 +33,8 @@
     snapshot() { return new Map(this.m); }
     clearIf(snap) { snap.forEach((v, id) => { if (this.m.get(id) === v) this.m.delete(id); }); }
   }
-  let db = null, loading = true, timer = 0, retryTimer = 0, writing = false, again = false, orderV = 0, assetsTouched = false, sweepTimer = 0;   // orderV: version of the unsaved order/extras/settings (0 = saved)
-  const dirty = new Marks(), removed = new Marks(), urls = new Map();
+  let dbName = LEGACY_DB, attached = false, sweepHook = null, db = null, loading = true, timer = 0, retryTimer = 0, writing = false, again = false, orderV = 0, assetsTouched = false, sweepTimer = 0;   // orderV: version of the unsaved order/extras/settings (0 = saved)
+  const dirty = new Marks(), removed = new Marks(), urls = new Map(), remote = new Map(), inflight = new Map();   // remote: assetId -> { url, type } of photos that only the cloud has so far
 
   /* ---------- tiny status label: Saving… / Saved / Save failed ---------- */
   const label = document.createElement('div'); label.className = 'ed-save'; label.setAttribute('role', 'status'); label.setAttribute('aria-live', 'polite');
@@ -38,18 +43,20 @@
   function status(kind, text, title, ms, isNotice) {
     if (!isNotice && kind !== 'err' && Date.now() < noticeUntil) return;
     if (!label.isConnected) document.body.appendChild(label);
-    label.textContent = text; label.title = title || ''; label.className = 'ed-save on' + (kind === 'err' ? ' err' : '');
+    label.textContent = text; label.title = title || ''; label.className = 'ed-save on' + (kind === 'err' ? ' err' : kind === 'warn' ? ' warn' : '');
     clearTimeout(hideT); if (ms) hideT = setTimeout(() => label.classList.remove('on'), ms);
   }
+  const syncing = () => !!(window.DiaryCloud && DiaryCloud.syncing && DiaryCloud.syncing());
   const say = msg => { noticeUntil = Date.now() + 4500; status('err', msg, '', 4500, true); };                       // short-lived notices (e.g. a rejected photo)
 
   /* ---------- IndexedDB plumbing ---------- */
   const rq = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
   const txDone = t => new Promise((ok, no) => { t.oncomplete = ok; t.onerror = () => no(t.error); t.onabort = () => no(t.error || new Error('Transaction aborted')); });
-  function open() {
+  function open(name, onlyIfExists) {
     return new Promise((ok, no) => {
       if (!window.indexedDB) return no(new Error('IndexedDB is not available'));
-      const r = indexedDB.open(DB_NAME, DB_VER);
+      const r = indexedDB.open(name || dbName, DB_VER);
+      if (onlyIfExists) { r.onupgradeneeded = () => { try { r.transaction.abort(); } catch (e) { /* already gone */ } }; r.onerror = e => { e.preventDefault(); no(new Error('absent')); }; r.onsuccess = () => ok(r.result); return; }
       r.onupgradeneeded = e => {
         const d = r.result;
         if (e.oldVersion < 1) { d.createObjectStore('meta'); d.createObjectStore('pages', { keyPath: 'id' }); d.createObjectStore('assets', { keyPath: 'id' }); }
@@ -80,7 +87,7 @@
       await txDone(t);
       dirty.clearIf(snapD); removed.clearIf(snapR); if (orderV === ord) orderV = 0;                // only what this write contained is now saved
       clearTimeout(retryTimer); retryTimer = 0;
-      if (dirty.size || removed.size || orderV) schedule(); else { status('ok', 'Saved', '', 1800); if (assetsTouched) planSweep(); }
+      if (dirty.size || removed.size || orderV) schedule(); else { if (syncing()) status('busy', 'Syncing\u2026'); else status('ok', 'Saved', '', 1800); if (assetsTouched) planSweep(); }
     } catch (e) {
       console.error('Diary save failed', e); status('err', 'Save failed', failText(e));
       clearTimeout(retryTimer); retryTimer = setTimeout(flush, RETRY);
@@ -103,20 +110,58 @@
   hook();
 
   /* ---------- restoring ---------- */
-  async function init() {
+  /* attach({ dbName, merge, seed }): open this diary's database, load what is stored there into the book, then (cloud-store.js) let `merge(local)` replace it with the
+     newer cloud copy. Resolves when the diary is in DiaryDocs and saving is switched on. Called once per page load, after the lock accepted the passcode. */
+  let resolveReady; const loadingDone = new Promise(ok => { resolveReady = ok; });
+  async function attach(o) {
+    if (attached) return loadingDone;
+    attached = true; o = o || {}; dbName = o.dbName || LEGACY_DB;
+    let persist = false;
     try {
-      db = await open();
+      db = await open(dbName);
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      if (o.seed) await writeSeed(o.seed);
       const [meta, recs] = await Promise.all([rq(db.transaction('meta').objectStore('meta').get('diary')), rq(db.transaction('pages').objectStore('pages').getAll())]);
-      if (meta && Array.isArray(meta.order) && meta.order.length && meta.order.every(x => typeof x === 'string')) {
-        if (Docs.anyText()) { Docs.pageIds().forEach(id => dirty.add(id)); orderV = ++verSeq; }     // the visitor already typed before the load finished: never overwrite it
-        else Docs.import({ schema: Docs.SCHEMA, order: meta.order, settings: meta.settings || {}, extras: meta.extras, pages: recs.filter(r => r && r.doc) });
-      } else orderV = ++verSeq;                                                                    // first visit: persist the new book's page ids
+      const have = meta && Array.isArray(meta.order) && meta.order.length && meta.order.every(x => typeof x === 'string');
+      let data = have ? { schema: Docs.SCHEMA, order: meta.order, settings: meta.settings || {}, extras: meta.extras, pages: recs.filter(r => r && r.doc) } : null;
+      if (o.merge) { const m = await o.merge(data, { get: k => rq(db.transaction('meta').objectStore('meta').get(k)) }); if (m && m.data) { data = m.data; persist = !!m.persist; } }   // (merge may read named records now: kv.get would wait for this very function)
+      if (data) Docs.import(data); else persist = true;                                            // first visit of a brand-new diary: persist the new book's page ids
     } catch (e) {
       console.error('Diary storage unavailable', e); db = null; status('err', 'Save failed', failText(e));
       Docs.pageIds().forEach(id => dirty.add(id));
-    } finally { loading = false; if (db && (orderV || dirty.size)) schedule(); if (db) setTimeout(sweep, 4000); }
+    } finally {
+      loading = false;
+      if (persist || !db) { orderV = ++verSeq; Docs.export().pages.forEach(p => dirty.add(p.id)); }
+      if (db && (orderV || dirty.size)) schedule(); if (db) setTimeout(sweep, 4000);
+      resolveReady();
+    }
   }
+  /* ----- the diary of earlier versions (single database "diary-of"): offered once, when a new diary is created on a device that has one ----- */
+  const hasWords = r => r && r.doc && JSON.stringify(r.doc).includes('"text"');
+  async function legacyInfo() {
+    let d = null;
+    try {
+      d = await open(LEGACY_DB, true);
+      if (![...d.objectStoreNames].includes('pages')) return null;
+      const meta = await rq(d.transaction('meta').objectStore('meta').get('diary')), recs = await rq(d.transaction('pages').objectStore('pages').getAll());
+      const x = (meta && meta.extras) || {}, n = recs.filter(r => hasWords(r) || JSON.stringify(r && r.doc || '').includes('diaryImage')).length;
+      const extra = (x.memories || []).length + (x.bookmarks || []).length + Object.keys(x.dailyMood || {}).length;
+      return meta && Array.isArray(meta.order) && (n || extra) ? { pages: n, memories: (x.memories || []).length } : null;
+    } catch (e) { return null; } finally { if (d) d.close(); }
+  }
+  async function writeSeed(snapshotFrom) {                                                         // copy the earlier diary into a still-empty database
+    const empty = !(await rq(db.transaction('meta').objectStore('meta').get('diary')));
+    if (!empty) return;
+    const d = await open(LEGACY_DB, true);
+    try {
+      const meta = await rq(d.transaction('meta').objectStore('meta').get('diary')), recs = await rq(d.transaction('pages').objectStore('pages').getAll()), assets = await rq(d.transaction('assets').objectStore('assets').getAll());
+      if (!meta) return;
+      const t = db.transaction(['meta', 'pages', 'assets'], 'readwrite');
+      t.objectStore('meta').put(meta, 'diary'); recs.forEach(r => t.objectStore('pages').put(r)); assets.forEach(a => t.objectStore('assets').put(a));
+      await txDone(t);
+    } finally { d.close(); }
+  }
+  const dbNameFor = code => LEGACY_DB + '--' + code;
   /* delete photos no page refers to any more (removed, replaced or refused ones); anything younger than 10 minutes is kept so undo and fresh inserts are safe */
   /* a photo that was replaced or removed during this visit becomes an orphan: sweep again once it is older than the 10-minute undo window (and once the save is done) */
   function planSweep() { assetsTouched = false; clearTimeout(sweepTimer); sweepTimer = setTimeout(() => { if (db && !writing) sweep(); }, 10 * 60 * 1000 + 15000); }
@@ -126,6 +171,7 @@
       const all = await rq(db.transaction('assets').objectStore('assets').getAll()), t = db.transaction('assets', 'readwrite');
       all.forEach(a => { if (!used.has(a.id) && Date.now() - (a.createdAt || 0) > 600000) t.objectStore('assets').delete(a.id); });
       await txDone(t);
+      if (sweepHook) sweepHook(used);
     } catch (e) { /* best effort */ }
   }
 
@@ -152,13 +198,38 @@
     } catch (e) { throw new Error(failText(e)); }
     return { id, w: p.w, h: p.h };
   }
-  /* object URL for a stored photo (cached); resolves null if the asset is gone, so the editor shows a placeholder instead of crashing */
+  /* object URL for a stored photo (cached); resolves null if the asset is gone, so the editor shows a placeholder instead of crashing.
+     A photo that only the cloud has is downloaded once, kept in this browser's database, and then served from there (so it also opens offline). */
   async function assetURL(id) {
     if (urls.has(id)) return urls.get(id);
     const ready = loadingDone; await ready;
-    if (!db) return null;
-    try { const rec = await rq(db.transaction('assets').objectStore('assets').get(id)); const u = rec && rec.blob ? URL.createObjectURL(rec.blob) : null; if (u) urls.set(id, u); return u; } catch (e) { return null; }
+    let u = null;
+    if (db) { try { const rec = await rq(db.transaction('assets').objectStore('assets').get(id)); u = rec && rec.blob ? URL.createObjectURL(rec.blob) : null; } catch (e) { u = null; } }
+    if (!u && remote.has(id)) u = await fetchRemote(id);
+    if (u) urls.set(id, u);
+    return u;
   }
+  function fetchRemote(id) {
+    if (inflight.has(id)) return inflight.get(id);
+    const r = remote.get(id), p = (async () => {
+      try {
+        const res = await fetch(r.url); if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = await res.blob(), type = blob.type || r.type || 'image/jpeg', b = blob.type ? blob : new Blob([blob], { type });
+        if (db) { try { const t = db.transaction('assets', 'readwrite'); t.objectStore('assets').put({ id, blob: b, type, name: r.name || 'photo', w: r.w || 0, h: r.h || 0, bytes: b.size, createdAt: r.createdAt || Date.now() }); await txDone(t); } catch (e) { /* shown anyway */ } }
+        return URL.createObjectURL(b);
+      } catch (e) { return null; } finally { inflight.delete(id); }
+    })();
+    inflight.set(id, p); return p;
+  }
+  const registerRemote = list => { (list || []).forEach(a => { if (a && a.id && a.url) remote.set(a.id, a); }); };
+  async function assetBlob(id) {                                                                  // the stored file itself (cloud-store.js uploads it)
+    await loadingDone; if (!db) return null;
+    try { const rec = await rq(db.transaction('assets').objectStore('assets').get(id)); return rec && rec.blob ? rec : null; } catch (e) { return null; }
+  }
+  const kv = {                                                                                    // small named records in the 'meta' store (cloud-store.js keeps its outbox here)
+    async get(k) { await loadingDone; if (!db) return null; try { return await rq(db.transaction('meta').objectStore('meta').get(k)); } catch (e) { return null; } },
+    async put(k, v) { await loadingDone; if (!db) return false; try { const t = db.transaction('meta', 'readwrite'); t.objectStore('meta').put(v, k); await txDone(t); return true; } catch (e) { return false; } }
+  };
   async function deleteAsset(id) { try { if (db) { const t = db.transaction('assets', 'readwrite'); t.objectStore('assets').delete(id); await txDone(t); } } catch (e) { /* an unused file may stay; harmless */ } }
   const imageFiles = list => [...(list || [])].filter(f => f && /^image\//.test(f.type));
   async function insertFiles(editor, files) {
@@ -223,6 +294,7 @@
     return { diary: g, assets, createdAt: d.createdAt };
   }
   function importFile() {
+    if (!Docs.canEdit()) { say('This diary is view-only: a backup can not be restored into it'); return; }
     const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,application/json'; i.hidden = true; document.body.appendChild(i);
     i.onchange = async () => {
       const f = i.files[0]; i.remove(); if (!f) return;
@@ -241,8 +313,9 @@
     i.click();
   }
 
-  const loadingDone = init();
-  window.DiaryStore = { ready: loadingDone, flush, assetURL, putAsset, deleteAsset, notice: say, status: () => ({ saved: !dirty.size && !orderV && !removed.size, available: !!db }) };
+  window.DiaryStore = { ready: loadingDone, attach, flush, assetURL, assetBlob, registerRemote, putAsset, deleteAsset, kv, legacyInfo, dbNameFor, notice: say,
+    setSweepHook: fn => { sweepHook = fn; }, sync: (kind, text, title, ms) => status(kind, text, title, ms),
+    status: () => ({ saved: !dirty.size && !orderV && !removed.size, available: !!db }) };
   window.DiaryBackup = { exportFile, importFile };
   window.DiaryImages = { insertFiles, pick, choose, imageFiles };
 })();

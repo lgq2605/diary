@@ -21,8 +21,8 @@
   const bPrev = mk('ed-prevb', ICON.prev, 'Previous page  \u00B7  \u2190', () => E.prev());
   const bNext = mk('ed-nextb', ICON.next, 'Next page  \u00B7  \u2192', () => E.next());
   const bInd = h('button', 'ed-b ed-pgind'); bInd.type = 'button'; bInd.dataset.tip = 'Go to a page'; bInd.setAttribute('aria-haspopup', 'listbox'); bInd.setAttribute('aria-expanded', 'false');
-  const bAdd = mk('ed-addb', ICON.add, 'Add a new page', async () => { const id = await E.addPage(); if (id) announce('Page ' + Docs.pageNumber(id) + ' added'); });
-  const bNums = mk('ed-numsb', ICON.nums, 'Page numbers', () => Docs.setSetting('pageNumbers', !Docs.getSetting('pageNumbers')));
+  const bAdd = mk('ed-addb', ICON.add, 'Add a new page', async () => { if (!Docs.canEdit()) return; const id = await E.addPage(); if (id) announce('Page ' + Docs.pageNumber(id) + ' added'); });
+  const bNums = mk('ed-numsb', ICON.nums, 'Page numbers', () => Docs.canEdit() && Docs.setSetting('pageNumbers', !Docs.getSetting('pageNumbers')));
   nav.append(bPrev, bInd, bNext, h('i', 'ed-sep'), bAdd, bNums);
   const live = h('div', 'ed-sr'); live.setAttribute('aria-live', 'polite');
   E.dock.insertBefore(nav, E.button); doc.body.appendChild(live);

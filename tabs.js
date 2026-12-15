@@ -57,8 +57,8 @@
   const mk = (cls, html, tip, fn) => { const b = h('button', 'ed-b ed-nb ' + cls, html); b.type = 'button'; b.dataset.tip = tip; b.setAttribute('aria-label', tip); b.addEventListener('click', fn); return b; };
   const bDate = mk('pt-date', IC.date, 'Date and photos of this page', () => openPop('date'));
   const bMood = mk('pt-mood', IC.mood, 'How this entry felt', () => openPop('mood'));
-  const bFav = mk('pt-fav', IC.star(false), 'Favourite entry', () => { const id = E.targetPage(); if (id) Docs.setMeta(id, { fav: !Docs.meta(id).fav }); });
-  const bMark = mk('pt-mark', IC.mark(false), 'Bookmark this page', () => { const id = E.targetPage(); if (id) Docs.toggleBookmark(id); });
+  const bFav = mk('pt-fav', IC.star(false), 'Favourite entry', () => { const id = E.targetPage(); if (id && Docs.canEdit()) Docs.setMeta(id, { fav: !Docs.meta(id).fav }); });
+  const bMark = mk('pt-mark', IC.mark(false), 'Bookmark this page', () => { const id = E.targetPage(); if (id && Docs.canEdit()) Docs.toggleBookmark(id); });
   pt.append(lab, bDate, bMood, bFav, bMark);
   pt.addEventListener('mousedown', e => { if (!(e.target.closest && e.target.closest('input'))) e.preventDefault(); });      // keep the caret where it is
   E.dock.insertBefore(pt, E.button);
@@ -103,6 +103,7 @@
     }
   }
   function openPop(kind) {
+    if (!Docs.canEdit()) return;
     if (!pop) { pop = h('div', 'ed-pop pt-pop'); pop.addEventListener('mousedown', e => { if (!(e.target.closest && e.target.closest('input'))) e.preventDefault(); });
       pop.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePop(); } }); doc.body.appendChild(pop); }
     if (popKind === kind && !pop.hidden) { closePop(); return; }

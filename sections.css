@@ -153,3 +153,17 @@ html[data-theme=night] .ed-pt .pt-l{color:#c9b08c}
 
 @media (max-width:560px){.ed-dock{flex-wrap:wrap;justify-content:center;row-gap:6px}}
 @media (prefers-reduced-motion:reduce){.ed-tab{transition:none}}
+
+/* sharing and the Owner Key (Settings) */
+.cp{display:flex;align-items:center;justify-content:space-between;gap:.6em;margin:.15em 0 .5em;padding:.4em .6em;background:rgba(255,250,236,.7);border:1px dashed rgba(139,107,66,.6);border-radius:.25em}
+.cp code{flex:1;min-width:0;font:700 1.08em/1.3 'Cormorant Garamond',Georgia,serif;letter-spacing:.07em;color:#4a2f1c;overflow-wrap:anywhere;user-select:all}
+.cp.sm code{font-weight:600;font-size:.86em;letter-spacing:0}
+.cp .sc-link,.cp-b{flex:none}.cp-b{display:flex;gap:.8em}
+.ok-in{display:block;margin:.3em 0 .5em}.ok-in span{display:block;font-style:italic;color:rgba(107,69,40,.85);font-size:.92em}
+.ok-in input{display:block;width:100%;margin-top:.2em;padding:.4em .5em;border:1px solid rgba(139,107,66,.5);border-radius:.25em;background:#fffaf0;color:#4a2f1c;font:600 1em 'Cormorant Garamond',Georgia,serif;letter-spacing:.06em;text-transform:uppercase}
+.ok-in input:focus{outline:2px solid rgba(142,42,67,.4);outline-offset:1px}
+.ok-msg{min-height:1.3em}
+.mo:disabled,.ms:disabled,.tg:disabled{cursor:default;opacity:.85}.mo:disabled:hover,.ms:disabled:hover{background:none}.mo.on:disabled,.ms.on:disabled{opacity:1}
+html[data-theme=night] .cp{background:rgba(255,250,236,.12);border-color:rgba(214,184,130,.4)}
+html[data-theme=night] .cp code{color:#f0e2c4}
+html[data-theme=night] .ok-in input{background:#3b3532;color:#e6d6b4;border-color:rgba(214,184,130,.34)}

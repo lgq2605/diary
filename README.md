@@ -1,7 +1,13 @@
 # Diary of — installable web app (PWA)
 
-Everything in this folder is the whole site. It has no external dependencies (three.js and the two fonts are included),
+Everything in this folder is the whole site. It has no external dependencies (three.js, the two fonts and the Supabase client are included),
 so after the first visit it also opens offline.
+
+## Diaries, Diary Codes and cloud sync
+Each diary has a Diary Code, a 4-digit lock combination and an Owner Key (owner = can write, everyone else = view only).
+Diaries are kept in a free Supabase project and cached in the browser; with no credentials they stay in the browser only.
+**Setup, usage and safety notes: [docs/CLOUD_SYNC.md](docs/CLOUD_SYNC.md)** (run `supabase-schema.sql`, then fill in `supabase-config.js`).
+Tests for the cloud parts live in `tools/cloud-tests/`.
 
 ## Put it online (HTTPS is required for installing)
 

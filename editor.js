@@ -230,7 +230,7 @@
 
   /* ---------- reading <-> editing ---------- */
   function enter() {
-    if (editing || dead || !DS.isOpen()) return;
+    if (editing || dead || !DS.isOpen() || !Docs.canEdit()) return;               // a view-only visitor can read, never write
     editing = true; layout();                                                  // placed before the outlines fade in
     root.classList.add('on'); if (!busy) PAGES.forEach(id => pg[id].ctl.setEditable(true));
     btn.setAttribute('aria-pressed', 'true'); btn.setAttribute('aria-label', 'Finish editing'); btn.title = 'Finish editing (Esc)'; label.textContent = 'Done';
@@ -421,7 +421,8 @@
   /* New blank page at the end of the diary, then show it. */
   async function addPage() {
     if (busy || !B3.ready || secNow) return null;                              // new pages belong to the diary, never to a section
-    const id = Docs.addPage(); B3.setSheets(Docs.leafCount());
+    const id = Docs.addPage(); if (!id) return null;                          // (refused: the diary is view-only)
+    B3.setSheets(Docs.leafCount());
     const target = Docs.spreadOf(id);
     if (target === spread) {                                                    // the book ended on the back cover: the new page appears on the right
       mountSlot('right', id); updateEdges(); layout(); if (editing) focusPage('right'); fire('pages'); return id;
@@ -442,7 +443,8 @@
   }
   Docs.onChange(e => {
     if (e.type === 'extras' || e.type === 'pages' || e.type === 'import') syncBookmarks();
-    if (e.type === 'settings') { root.classList.toggle('nums-off', !Docs.getSetting('pageNumbers')); fire('settings'); }
+    if (e.type === 'access') { if (editing && !Docs.canEdit()) exit(); fire('access'); }
+    else if (e.type === 'settings') { root.classList.toggle('nums-off', !Docs.getSetting('pageNumbers')); fire('settings'); }
     else if (e.type === 'meta' || e.type === 'extras' || e.type === 'change') { if (shown) updateMarks(); if (e.type !== 'change') fire(e.type, { id: e.id, what: e.what }); }
     else if (e.type === 'pages' || e.type === 'import') {
       if (B3.ready) B3.setSheets(Docs.leafCount());

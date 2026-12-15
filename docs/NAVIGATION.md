@@ -1,6 +1,6 @@
 # Physical navigation tabs and sections
 
-The book continues after the diary's own pages with five chapters: Calendar (2 spreads), Memories, Bookmarks, Mood, Settings (1 spread each).
+The book continues after the diary's own pages with five chapters: Calendar (2 spreads), Memories, Bookmarks, Mood (1 spread each) and Settings (2 spreads: appearance and the diary, then Sharing and the Owner key).
 
 - **Data** (`editor-doc.js`): section pages have ids `sec:<section>:<n>`; a blank leaf `sec:pad` fills the right side of the diary's last spread when the diary has an even number of pages. Chapters are derived from the page count and never stored. Page records gain optional `date`, `mood`, `fav`; `extras` ({dailyMood, bookmarks, memories}) lives in the existing `meta` record. Backups include all of it; older backups still import.
 - **Paper** (`book3d.js`): `setPaper(fn)` picks unruled paper for slots after the diary; `leftTopCorners` gives the tabs their place on the left stack.

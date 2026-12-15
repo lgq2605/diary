@@ -77,7 +77,7 @@
       get editor() { return editor; }, get pageId() { return pageId; }, get editable() { return editable; },
       isFull: () => full, recheck: () => editor && measure(),
       setEditable(b) {
-        editable = !!b; if (!editor) return; editor.setEditable(editable);
+        editable = !!b && Docs.canEdit(); if (!editor) return; editor.setEditable(editable);   // a view-only visitor never gets an editable page, whatever asked
         if (!editable) {                                                          // blur synchronously and only if focused: Tiptap's blur command is deferred a frame and could land after a later focus()
           if (editor.view.hasFocus()) editor.view.dom.blur();
           const s = window.getSelection(); if (s && s.anchorNode && host.contains(s.anchorNode)) s.removeAllRanges();

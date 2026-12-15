@@ -18,7 +18,10 @@
    ENTRIES. An entry is a diary page that holds text or a photo. A page record may also carry optional `date` ('YYYY-MM-DD', set when the page is first
    written to, editable), `mood` (entry mood) and `fav` (favourite). Diary-wide extras live apart from the pages: daily moods, bookmarks and memories.
 
-   Everything is in memory only: the next phase swaps load/save for IndexedDB. export()/import() already use the plain-JSON shape that phase will store. */
+   READ-ONLY. A view-only visitor (DiaryCloud, cloud-store.js) gets setReadOnly(true): every method below that changes the diary then refuses and returns false / null,
+   whatever the interface does. import() (loading a diary into the book) is the only way in, and the storage layer uses it for hydrating.
+
+   Storage lives in diary-store.js (IndexedDB) and cloud-store.js (Supabase); export()/import() are the plain-JSON shape both use. */
 (() => {
   'use strict';
   const SCHEMA = 2, COVER_ID = 'cover-inside';
@@ -27,7 +30,7 @@
   const INITIAL_PAGES = 20;
 
   const SECTIONS = [{ id: 'calendar', label: 'Calendar', pages: 4 }, { id: 'memories', label: 'Memories', pages: 2 }, { id: 'bookmarks', label: 'Bookmarks', pages: 2 },
-                    { id: 'mood', label: 'Mood', pages: 2 }, { id: 'settings', label: 'Settings', pages: 2 }];
+                    { id: 'mood', label: 'Mood', pages: 2 }, { id: 'settings', label: 'Settings', pages: 4 }];
   const PAD_ID = 'sec:pad', SECTION_PAGES = SECTIONS.reduce((a, x) => a + x.pages, 0);
   const MOOD_IDS = ['happy', 'loved', 'calm', 'sad', 'lonely', 'frustrated', 'anxious', 'excited', 'mixed'];
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -38,7 +41,7 @@
   const newExtras = () => ({ dailyMood: {}, bookmarks: [], memories: [] });
   let extras = newExtras();
   const listeners = new Set();
-  let seq = 0;
+  let seq = 0, readOnly = false;
 
   const emptyDoc = () => ({ type: 'doc', content: [{ type: 'paragraph' }] });
   const clone = o => JSON.parse(JSON.stringify(o));
@@ -121,11 +124,13 @@
     },
     sectionIndexOf: sid => SECTIONS.findIndex(x => x.id === sid),
 
-    addPage(opts) {                                         // appends a blank page (or inserts it at `at`); returns its id
+    addPage(opts) {                                         // appends a blank page (or inserts it at `at`); returns its id (null when the diary is read-only)
+      if (readOnly) return null;
       const id = newId(), at = opts && Number.isInteger(opts.at) ? Math.max(0, Math.min(order.length, opts.at)) : order.length;
       order.splice(at, 0, id); emit({ type: 'pages', action: 'add', id, index: at }); return id;
     },
     removePage(id) {                                        // never removes the cover or the last remaining page
+      if (readOnly) return false;
       const i = order.indexOf(id); if (i < 0 || order.length <= 1) return false;
       order.splice(i, 1); pages.delete(id); extras.bookmarks = extras.bookmarks.filter(b => b.pageId !== id);
       emit({ type: 'pages', action: 'remove', id, index: i }); return true;
@@ -135,6 +140,7 @@
     has: id => pages.has(id),
     get(id) { return pages.has(id) && pages.get(id).doc ? clone(pages.get(id).doc) : emptyDoc(); },                    // always a fresh copy
     set(id, doc, source) {
+      if (readOnly) return false;
       if (id !== COVER_ID && !order.includes(id)) return false;   // never create content for a page that is not in the diary
       const rec = pages.get(id) || { id, kind: 'text', doc: null, updatedAt: 0 };
       rec.doc = clone(doc); rec.updatedAt = Date.now(); if (!rec.date && docHasContent(rec.doc)) rec.date = today(); pages.set(id, rec);
@@ -151,7 +157,7 @@
       return { date: r ? (r.date || (docHasContent(r.doc) ? ymd(new Date(r.updatedAt || Date.now())) : null)) : null, mood: r && MOOD_IDS.includes(r.mood) ? r.mood : null, fav: !!(r && r.fav) };
     },
     setMeta(id, patch) {
-      if (!order.includes(id) || !patch) return false;
+      if (readOnly || !order.includes(id) || !patch) return false;
       const rec = pages.get(id) || { id, kind: 'text', doc: null, updatedAt: 0 };
       if ('date' in patch) { if (patch.date !== null && !DATE_RE.test(patch.date)) return false; if (patch.date) rec.date = patch.date; else delete rec.date; }
       if ('mood' in patch) { if (patch.mood !== null && !MOOD_IDS.includes(patch.mood)) return false; if (patch.mood) rec.mood = patch.mood; else delete rec.mood; }
@@ -172,32 +178,38 @@
     daily: d => extras.dailyMood[d] || null,
     dailyMoods: () => clone(extras.dailyMood),
     setDaily(d, mood) {
-      if (!DATE_RE.test(d || '') || (mood !== null && !MOOD_IDS.includes(mood))) return false;
+      if (readOnly || !DATE_RE.test(d || '') || (mood !== null && !MOOD_IDS.includes(mood))) return false;
       if (mood) extras.dailyMood[d] = mood; else delete extras.dailyMood[d]; emit({ type: 'extras', what: 'daily' }); return true;
     },
     bookmarks: () => extras.bookmarks.filter(b => order.includes(b.pageId)).map(clone),
     isBookmarked: id => extras.bookmarks.some(b => b.pageId === id),
     toggleBookmark(id) {
-      if (!order.includes(id)) return false;
+      if (readOnly || !order.includes(id)) return this.isBookmarked(id);
       const i = extras.bookmarks.findIndex(b => b.pageId === id);
       if (i >= 0) extras.bookmarks.splice(i, 1); else extras.bookmarks.push({ id: 'bm_' + Date.now().toString(36) + rand().slice(0, 4), pageId: id, createdAt: Date.now() });
       emit({ type: 'extras', what: 'bookmarks' }); return i < 0;
     },
-    removeBookmark(bid) { const n = extras.bookmarks.length; extras.bookmarks = extras.bookmarks.filter(b => b.id !== bid); if (extras.bookmarks.length !== n) emit({ type: 'extras', what: 'bookmarks' }); },
+    removeBookmark(bid) { if (readOnly) return; const n = extras.bookmarks.length; extras.bookmarks = extras.bookmarks.filter(b => b.id !== bid); if (extras.bookmarks.length !== n) emit({ type: 'extras', what: 'bookmarks' }); },
     memories: () => extras.memories.map(clone),
     memoryFor: (assetId, pageId) => extras.memories.find(m => m.assetId === assetId && m.pageId === pageId) || null,
     toggleMemory(assetId, pageId) {                          // manual only: nothing is ever added to Memories automatically
+      if (readOnly) return !!this.memoryFor(assetId, pageId);
       if (!assetId || !order.includes(pageId)) return false;
       const m = this.memoryFor(assetId, pageId);
       if (m) extras.memories = extras.memories.filter(x => x !== m);
       else extras.memories.push({ id: 'mem_' + Date.now().toString(36) + rand().slice(0, 4), assetId, pageId, date: this.meta(pageId).date, createdAt: Date.now() });
       emit({ type: 'extras', what: 'memories' }); return !m;
     },
-    removeMemory(mid) { const n = extras.memories.length; extras.memories = extras.memories.filter(m => m.id !== mid); if (extras.memories.length !== n) emit({ type: 'extras', what: 'memories' }); },
+    removeMemory(mid) { if (readOnly) return; const n = extras.memories.length; extras.memories = extras.memories.filter(m => m.id !== mid); if (extras.memories.length !== n) emit({ type: 'extras', what: 'memories' }); },
 
     /* ----- settings (display options, not content) ----- */
     getSetting: k => settings[k],
-    setSetting(k, v) { if (!(k in settings) || settings[k] === v) return; settings[k] = v; emit({ type: 'settings', key: k, value: v }); },
+    setSetting(k, v) { if (readOnly || !(k in settings) || settings[k] === v) return; settings[k] = v; emit({ type: 'settings', key: k, value: v }); },
+
+    /* ----- who may change the diary ----- */
+    setReadOnly(b) { readOnly = !!b; emit({ type: 'access', readOnly }); },
+    get readOnly() { return readOnly; },
+    canEdit: () => !readOnly,
 
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     export() { return { schema: SCHEMA, coverId: COVER_ID, order: order.slice(), settings: clone(settings), extras: clone(extras), pages: [...pages.values()].map(clone) }; },

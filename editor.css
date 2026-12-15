@@ -218,3 +218,8 @@ html{touch-action:pan-y pinch-zoom}
 .ed-figbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 64px);z-index:26;display:flex;flex-direction:column;align-items:center;gap:5px;padding:5px 8px 7px;max-width:calc(100vw - 16px);background:rgba(250,243,230,.97);border:1px solid rgba(142,44,60,.28);border-radius:16px;box-shadow:0 4px 16px rgba(60,30,20,.22)}
 .ed-figbar[hidden]{display:none}.ed-figrow{display:flex;gap:2px}
 .ed-figbar .ed-capin{display:block;width:min(84vw,330px);padding:.25em .6em;font:italic 15px 'Cormorant Garamond',Georgia,serif;color:#4a3427;background:#fffaf0;border:1px solid rgba(142,44,60,.35);border-radius:8px;box-sizing:border-box;text-align:center}
+
+/* View-only visitors (DiaryCloud sets html[data-role=viewer]): everything that writes is gone from the dock; reading, page turning, the tabs and the portals stay.
+   The same rule is enforced in the data layer (DiaryDocs.setReadOnly), so these rules only tidy the screen. */
+html[data-role=viewer] #ed-btn,html[data-role=viewer] .ed-addb,html[data-role=viewer] .ed-numsb,html[data-role=viewer] .ed-pt,html[data-role=viewer] .ed-tb,html[data-role=viewer] .ed-figbar,html[data-role=viewer] .ed-pop.pt-pop{display:none!important}
+html[data-role=viewer] .ed-nav .ed-sep{display:none}
