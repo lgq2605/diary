@@ -9,3 +9,4 @@ create table if not exists storage.objects (id uuid primary key default gen_rand
 alter table storage.objects enable row level security;
 grant usage on schema public, storage to anon, authenticated;
 grant insert, delete, select on storage.objects to anon, authenticated;
+create unique index if not exists objects_bucket_name on storage.objects (bucket_id, name);

@@ -429,6 +429,30 @@
     }
     updateEdges(); fire('pages'); await goTo(target); return id;
   }
+  /* Delete a page of the diary (owner only; the diary always keeps at least one page).
+     An empty page goes at once. A page with anything on it asks first, in the diary's own card. Then: the sheets turn to the neighbouring page (the previous one, or the next
+     one when the first page goes) while the doomed page is out of sight, the page is dropped WITHOUT being saved again, and DiaryDocs removes it together with its bookmark and
+     memories. diary-store.js and cloud-store.js see the removal and clean up the rest (the page record, its photos, the cloud rows and files, the page order). */
+  async function deletePage(pid) {
+    pid = pid || window.DiaryEditor.targetPage();
+    if (busy || !B3.ready || !live || secNow || !Docs.canEdit() || !pid || !Docs.isDiaryPage(pid) || Docs.pageCount <= 1) return false;
+    if (!Docs.pageIsEmpty(pid)) {
+      const n = Docs.pageIds().indexOf(pid) + 1, cloud = window.DiaryCloud && DiaryCloud.mode === 'cloud' && DiaryCloud.info().mode === 'cloud';
+      const yes = window.DiaryDialog ? await DiaryDialog.confirm({ title: 'Delete page ' + n + '?', body: 'Everything written on this page, with its photos and websites, will be removed for good from this device' + (cloud ? ' and from the cloud' : '') + '. This cannot be undone.', ok: 'Delete page', cancel: 'Cancel' }) : false;
+      if (!yes) return false;
+      if (busy || !Docs.canEdit() || !Docs.isDiaryPage(pid) || Docs.pageCount <= 1) return false;          // (things may have changed while the card was up)
+    }
+    const ids = Docs.pageIds(), i = ids.indexOf(pid), nb = ids[i > 0 ? i - 1 : 1], side = nb ? sideOfPage(nb) : 'left';
+    PAGES.forEach(k => { if (pg[k].pageId !== pid && pg[k].ctl.commit) pg[k].ctl.commit(); });
+    if (i > 0 && Docs.spreadOf(nb) !== Docs.spreadOf(pid)) { if (!(await goTo(Docs.spreadOf(nb), { side }))) return false; }   // turn away first, with the real page turn
+    if (busy || !Docs.isDiaryPage(pid)) return false;
+    PAGES.forEach(k => { if (pg[k].pageId === pid) pg[k].ctl.abandon(); });                                      // no late autosave of this page
+    selMap.delete(pid);
+    if (!Docs.removePage(pid)) { mountSpread(spread); return false; }
+    const ts = Docs.spreadOf(nb); if (!busy && ts >= 0 && ts !== spread) await goTo(ts, { side });
+    if (nb) { setActive(sideOfPage(nb)); if (editing && FINE()) focusPage(sideOfPage(nb)); }
+    fire('deleted', { id: pid }); return true;
+  }
   function syncBookmarks() {
     if (!B3.setBookmarks) return;
     B3.setBookmarks(Docs.bookmarks().map(b => ({ id: b.id, pageId: b.pageId, slot: Docs.slotOf(b.pageId) })));
@@ -495,7 +519,7 @@
   }
   window.DiaryEditor = {
     enter, exit, text, showSpread, goTo, next, prev, addPage, caretEdge, focusPage, docs: Docs, toolbar, pages: pg, dock, button: btn,
-    openSection, closeSection, openPage, setActive, tabsBox, get range() { return range(); },
+    openSection, closeSection, openPage, deletePage, setActive, tabsBox, get range() { return range(); },
     targetPage() { const p = pg[activeId]; return p && p.pageId && Docs.isDiaryPage(p.pageId) ? p.pageId : null; },
     on(fn) { subs.add(fn); return () => subs.delete(fn); },
     get editing() { return editing; }, get section() { return secNow; }, get spread() { return spread; }, get active() { return activeId; }, get busy() { return busy; },   // active = the page the toolbar currently targets

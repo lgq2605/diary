@@ -4,11 +4,14 @@
    ONE DATABASE PER DIARY. A diary opened by its Diary Code lives in the database "diary-of--<CODE>"; the single database "diary-of" is what earlier versions
    used (before Diary Codes existed) and is only read, to offer moving that diary into a new one.
 
-   DATABASE "diary-of--<CODE>", version 1 (upgrade path: onupgradeneeded runs each step from event.oldVersion, so a later version only adds its own step).
+   DATABASE "diary-of--<CODE>", version 2 (upgrade path: onupgradeneeded runs each step from event.oldVersion, so a later version only adds its own step).
      meta   (out-of-line key)  'diary' -> { schema, coverId, order:[pageId], settings:{}, extras:{ dailyMood, bookmarks, memories }, savedAt }
                                 'outbox' -> what still has to reach the cloud (cloud-store.js; this file never reads it)
      pages  (keyPath id)       { id, kind:'text', doc:<Tiptap JSON>, updatedAt, date?, mood?, fav? }       <- the optional fields are the entry's date, mood and favourite flag
      assets (keyPath id)       { id, blob, type, name, w, h, bytes, createdAt }      <- photos are Blobs here, never Base64 inside a document
+     sites  (keyPath id)       { id, title, entryPath, pageId, previewPath, manifest:[{ path, type, size, storage_path? }], config:{ aspect, background }, createdAt }   <- the uploaded websites of THIS diary (version 2)
+   The FILES of the uploaded websites are in a separate database shared by all diaries, "diary-of-sites" (store 'files', key '<diary id>/<site id>/<path>'), because the service worker
+   serves them to the portal iframe and does not know which diary is open (see siteFiles below and sw.js).
    A Tiptap document refers to a photo only by its stable id: { type:'diaryImage', attrs:{ assetId, nw, nh, width, align, caption } }.
 
    SAVING. Every DiaryDocs change marks that page dirty; writes are debounced (DEBOUNCE ms) and flushed at once when the visitor turns a page, leaves edit
@@ -17,7 +20,7 @@
 (() => {
   'use strict';
   const Docs = window.DiaryDocs; if (!Docs) return;
-  const LEGACY_DB = 'diary-of', DB_VER = 1, DEBOUNCE = 700, RETRY = 5000;
+  const LEGACY_DB = 'diary-of', SITES_DB = 'diary-of-sites', DB_VER = 2, DEBOUNCE = 700, RETRY = 5000;
   const MAX_FILE = 25 * 1024 * 1024, MAX_EDGE = 1600, KEEP_ORIGINAL_UNDER = 900 * 1024;
   const TYPES = /^image\/(jpeg|png|webp|gif|avif|bmp)$/;
 
@@ -34,7 +37,7 @@
     clearIf(snap) { snap.forEach((v, id) => { if (this.m.get(id) === v) this.m.delete(id); }); }
   }
   let dbName = LEGACY_DB, attached = false, sweepHook = null, db = null, loading = true, timer = 0, retryTimer = 0, writing = false, again = false, orderV = 0, assetsTouched = false, sweepTimer = 0;   // orderV: version of the unsaved order/extras/settings (0 = saved)
-  const dirty = new Marks(), removed = new Marks(), urls = new Map(), remote = new Map(), inflight = new Map();   // remote: assetId -> { url, type } of photos that only the cloud has so far
+  const dirty = new Marks(), removed = new Marks(), urls = new Map(), remote = new Map(), inflight = new Map(), pageAssets = new Map(), pageSites = new Map(), trash = new Map();   // remote: assetId -> { url, type } of photos that only the cloud has so far
 
   /* ---------- tiny status label: Saving… / Saved / Save failed ---------- */
   const label = document.createElement('div'); label.className = 'ed-save'; label.setAttribute('role', 'status'); label.setAttribute('aria-live', 'polite');
@@ -55,12 +58,12 @@
   function open(name, onlyIfExists) {
     return new Promise((ok, no) => {
       if (!window.indexedDB) return no(new Error('IndexedDB is not available'));
-      const r = indexedDB.open(name || dbName, DB_VER);
+      const r = onlyIfExists ? indexedDB.open(name) : indexedDB.open(name || dbName, DB_VER);   // (an existing database is opened at whatever version it has)
       if (onlyIfExists) { r.onupgradeneeded = () => { try { r.transaction.abort(); } catch (e) { /* already gone */ } }; r.onerror = e => { e.preventDefault(); no(new Error('absent')); }; r.onsuccess = () => ok(r.result); return; }
       r.onupgradeneeded = e => {
         const d = r.result;
         if (e.oldVersion < 1) { d.createObjectStore('meta'); d.createObjectStore('pages', { keyPath: 'id' }); d.createObjectStore('assets', { keyPath: 'id' }); }
-        /* if (e.oldVersion < 2) { ...migrate v1 -> v2 here... } */
+        if (e.oldVersion < 2) d.createObjectStore('sites', { keyPath: 'id' });
       };
       r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); ok(r.result); };
       r.onerror = () => no(r.error); r.onblocked = () => no(new Error('Database is blocked by another tab'));
@@ -86,6 +89,7 @@
       gone.forEach(id => t.objectStore('pages').delete(id));
       await txDone(t);
       dirty.clearIf(snapD); removed.clearIf(snapR); if (orderV === ord) orderV = 0;                // only what this write contained is now saved
+      try { await reconcile(ids, gone, live); } catch (e) { console.error('Photo cleanup failed', e); }   // photos that left their page are deleted now (here, then in the cloud)
       clearTimeout(retryTimer); retryTimer = 0;
       if (dirty.size || removed.size || orderV) schedule(); else { if (syncing()) status('busy', 'Syncing\u2026'); else status('ok', 'Saved', '', 1800); if (assetsTouched) planSweep(); }
     } catch (e) {
@@ -99,7 +103,7 @@
     else if (e.type === 'extras') orderV = ++verSeq;                                                 // daily moods, bookmarks and memories live in the 'meta' record
     else if (e.type === 'pages') { orderV = ++verSeq; if (e.action === 'remove') { removed.add(e.id); dirty.delete(e.id); } }
     else if (e.type === 'settings') orderV = ++verSeq;
-    else if (e.type === 'import') { orderV = ++verSeq; Docs.export().pages.forEach(p => dirty.add(p.id)); }
+    else if (e.type === 'import') { orderV = ++verSeq; Docs.export().pages.forEach(p => dirty.add(p.id)); indexAssets(); }
     else return;
     schedule();
   });
@@ -126,6 +130,7 @@
       let data = have ? { schema: Docs.SCHEMA, order: meta.order, settings: meta.settings || {}, extras: meta.extras, pages: recs.filter(r => r && r.doc) } : null;
       if (o.merge) { const m = await o.merge(data, { get: k => rq(db.transaction('meta').objectStore('meta').get(k)) }); if (m && m.data) { data = m.data; persist = !!m.persist; } }   // (merge may read named records now: kv.get would wait for this very function)
       if (data) Docs.import(data); else persist = true;                                            // first visit of a brand-new diary: persist the new book's page ids
+      indexAssets();
     } catch (e) {
       console.error('Diary storage unavailable', e); db = null; status('err', 'Save failed', failText(e));
       Docs.pageIds().forEach(id => dirty.add(id));
@@ -162,6 +167,44 @@
     } finally { d.close(); }
   }
   const dbNameFor = code => LEGACY_DB + '--' + code;
+  /* ---------- photos that leave a page are deleted at once ----------
+     pageAssets remembers which photos each page held when it was last saved. After every save the pages just written are compared with that memory; a photo that left its page
+     (the photo's delete button, Backspace in the text, a replaced picture, or the whole page deleted) and is on no other page is purged:
+       1. here: its file and record leave IndexedDB (a copy waits in memory for 10 minutes, only so that an undo in the editor can bring the picture back),
+       2. its memory-gallery entry goes,
+       3. the cloud is told (cloud-store.js: the database row, then the file in the bucket; kept in the outbox until done, so offline it is only delayed).
+     The old 10-minute sweep below stays as a safety net for anything this missed. */
+  const assetsOf = doc => { const out = new Set(); (function walk(n) { if (!n) return; if (n.attrs && n.attrs.assetId) out.add(n.attrs.assetId); (n.content || []).forEach(walk); })(doc); return out; };
+  const sitesOf = doc => { const out = new Set(); (function walk(n) { if (!n) return; if (n.type === 'websitePortal' && n.attrs && n.attrs.websiteId) out.add(n.attrs.websiteId); (n.content || []).forEach(walk); })(doc); return out; };
+  function indexAssets() { pageAssets.clear(); pageSites.clear(); Docs.export().pages.forEach(p => { pageAssets.set(p.id, assetsOf(p.doc)); pageSites.set(p.id, sitesOf(p.doc)); }); }
+  async function reconcile(ids, gone, live) {
+    if (!Docs.canEdit()) return;                                                                  // a view-only visitor never deletes anything
+    const left = new Set();
+    gone.forEach(id => { (pageAssets.get(id) || []).forEach(a => left.add(a)); pageAssets.delete(id); pageSites.delete(id); });
+    ids.forEach(id => { const rec = live.get(id); if (!rec) return; const now = assetsOf(rec.doc), old = pageAssets.get(id); if (old) old.forEach(a => { if (!now.has(a)) left.add(a); }); pageAssets.set(id, now); pageSites.set(id, sitesOf(rec.doc)); });
+    const used = new Set(); pageAssets.forEach(set => set.forEach(a => used.add(a)));
+    for (const a of [...trash.keys()]) if (used.has(a)) await untrash(a);                         // an undo brought the picture back
+    for (const a of left) if (!used.has(a)) await purgeAsset(a);
+    /* the websites that were uploaded on a deleted page go with it (unless a portal block of theirs is still on another page) */
+    if (gone.length && window.DiaryPortal && DiaryPortal.pagesGone) { const shown = new Set(); pageSites.forEach(set => set.forEach(x => shown.add(x))); await DiaryPortal.pagesGone(gone, shown); }
+  }
+  async function purgeAsset(a) {
+    Docs.memories().filter(m => m.assetId === a).forEach(m => Docs.removeMemory(m.id));
+    if (db) {
+      try {
+        const rec = await rq(db.transaction('assets').objectStore('assets').get(a));
+        if (rec && rec.blob) { trash.set(a, rec); setTimeout(() => { if (trash.get(a) === rec) trash.delete(a); }, 10 * 60 * 1000); }
+        const t = db.transaction('assets', 'readwrite'); t.objectStore('assets').delete(a); await txDone(t);
+      } catch (e) { /* the 10-minute sweep tries again */ }
+    }
+    urls.delete(a); remote.delete(a);
+    if (window.DiaryCloud && DiaryCloud.queueDelete) DiaryCloud.queueDelete({ entity_type: 'photo', entity_id: a });
+  }
+  async function untrash(a) {
+    const rec = trash.get(a); if (!rec || !db) return;
+    try { const t = db.transaction('assets', 'readwrite'); t.objectStore('assets').put(rec); await txDone(t); trash.delete(a); } catch (e) { return; }
+    if (window.DiaryCloud && DiaryCloud.cancelDelete) DiaryCloud.cancelDelete('photo', a);
+  }
   /* delete photos no page refers to any more (removed, replaced or refused ones); anything younger than 10 minutes is kept so undo and fresh inserts are safe */
   /* a photo that was replaced or removed during this visit becomes an orphan: sweep again once it is older than the 10-minute undo window (and once the save is done) */
   function planSweep() { assetsTouched = false; clearTimeout(sweepTimer); sweepTimer = setTimeout(() => { if (db && !writing) sweep(); }, 10 * 60 * 1000 + 15000); }
@@ -205,6 +248,7 @@
     const ready = loadingDone; await ready;
     let u = null;
     if (db) { try { const rec = await rq(db.transaction('assets').objectStore('assets').get(id)); u = rec && rec.blob ? URL.createObjectURL(rec.blob) : null; } catch (e) { u = null; } }
+    if (!u && trash.has(id)) u = URL.createObjectURL(trash.get(id).blob);                          // just deleted, and shown again by an undo
     if (!u && remote.has(id)) u = await fetchRemote(id);
     if (u) urls.set(id, u);
     return u;
@@ -313,7 +357,32 @@
     i.click();
   }
 
-  window.DiaryStore = { ready: loadingDone, attach, flush, assetURL, assetBlob, registerRemote, putAsset, deleteAsset, kv, legacyInfo, dbNameFor, notice: say,
+  /* ---------- uploaded websites ---------- */
+  const sites = {                                                                                // the websites of this diary (metadata)
+    async list() { await loadingDone; if (!db || ![...db.objectStoreNames].includes('sites')) return []; try { return await rq(db.transaction('sites').objectStore('sites').getAll()); } catch (e) { return []; } },
+    async put(site) { await loadingDone; if (!db) return false; try { const t = db.transaction('sites', 'readwrite'); t.objectStore('sites').put(site); await txDone(t); return true; } catch (e) { return false; } },
+    async remove(id) { await loadingDone; if (!db) return false; try { const t = db.transaction('sites', 'readwrite'); t.objectStore('sites').delete(id); await txDone(t); return true; } catch (e) { return false; } },
+    async replaceAll(list) { await loadingDone; if (!db) return false; try { const t = db.transaction('sites', 'readwrite'), st = t.objectStore('sites'); st.clear(); (list || []).forEach(x => st.put(x)); await txDone(t); return true; } catch (e) { return false; } }
+  };
+  let filesDb = null;
+  function openFiles() {
+    if (filesDb) return filesDb;
+    return (filesDb = new Promise((ok, no) => {
+      if (!window.indexedDB) return no(new Error('IndexedDB is not available'));
+      const r = indexedDB.open(SITES_DB, 1); r.onupgradeneeded = () => { r.result.createObjectStore('files', { keyPath: 'key' }); };
+      r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); filesDb = null; }; ok(r.result); }; r.onerror = () => { filesDb = null; no(r.error); };
+    }));
+  }
+  const fkey = (d, s, p) => d + '/' + s + '/' + p;
+  const siteFiles = {                                                                            // the files of the uploaded websites (shared by all diaries; the service worker reads this too)
+    async put(d, s, path, type, blob) { const db2 = await openFiles(), t = db2.transaction('files', 'readwrite'); t.objectStore('files').put({ key: fkey(d, s, path), d, s, path, type, size: blob.size, blob }); await txDone(t); },
+    async get(d, s, path) { const db2 = await openFiles(); return rq(db2.transaction('files').objectStore('files').get(fkey(d, s, path))); },
+    async has(d, s, path) { const db2 = await openFiles(); return !!(await rq(db2.transaction('files').objectStore('files').getKey(fkey(d, s, path)))); },
+    async list(d, s) { const db2 = await openFiles(); return rq(db2.transaction('files').objectStore('files').getAllKeys(IDBKeyRange.bound(fkey(d, s, ''), fkey(d, s, '\uffff')))).then(keys => keys.map(k => k.slice(fkey(d, s, '').length))); },
+    async removeSite(d, s) { const db2 = await openFiles(), t = db2.transaction('files', 'readwrite'); t.objectStore('files').delete(IDBKeyRange.bound(fkey(d, s, ''), fkey(d, s, '\uffff'))); await txDone(t); }
+  };
+
+  window.DiaryStore = { ready: loadingDone, sites, siteFiles, attach, flush, assetURL, assetBlob, registerRemote, putAsset, deleteAsset, kv, legacyInfo, dbNameFor, notice: say,
     setSweepHook: fn => { sweepHook = fn; }, sync: (kind, text, title, ms) => status(kind, text, title, ms),
     status: () => ({ saved: !dirty.size && !orderV && !removed.size, available: !!db }) };
   window.DiaryBackup = { exportFile, importFile };

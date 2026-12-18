@@ -68,6 +68,21 @@ create table if not exists public.diary_daily_moods (
   primary key (diary_id, mood_date)
 );
 
+-- the mini websites a diary's owner uploaded ("website portals"). Private to the diary: the rows are only returned by unlock_diary() after a valid code + passcode,
+-- and the files live under <diary id>/websites/<site id>/ in the diary-sites bucket.
+create table if not exists public.diary_websites (
+  site_id              text primary key,                                -- the app's stable site id (a portal block on a page refers to it)
+  diary_id             uuid not null references public.diaries(id) on delete cascade,
+  page_id              text,                                            -- the page it was uploaded on
+  title                text not null default '',
+  entry_path           text not null,                                   -- the site's start page, relative to the site folder (e.g. index.html)
+  preview_storage_path text,                                            -- the picture shown on the diary page (one of the site's files)
+  manifest             jsonb not null default '[]'::jsonb,              -- [{ path, type, size, storage_path }] for every file of the site
+  config               jsonb not null default '{}'::jsonb,              -- aspect ratio, background colour, ...
+  created_at           timestamptz not null default now()
+);
+create index if not exists diary_websites_diary_idx on public.diary_websites (diary_id);
+
 -- wrong-passcode counter (never exposed; RLS on, no policies)
 create table if not exists public.diary_unlock_throttle (
   diary_id     uuid primary key references public.diaries(id) on delete cascade,
@@ -84,8 +99,9 @@ alter table public.diary_pages           enable row level security;
 alter table public.diary_photos          enable row level security;
 alter table public.diary_daily_moods     enable row level security;
 alter table public.diary_unlock_throttle enable row level security;
+alter table public.diary_websites        enable row level security;
 
-revoke all on public.diaries, public.diary_pages, public.diary_photos, public.diary_daily_moods, public.diary_unlock_throttle from anon, authenticated;
+revoke all on public.diaries, public.diary_pages, public.diary_photos, public.diary_daily_moods, public.diary_unlock_throttle, public.diary_websites from anon, authenticated;
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- 3. HELPERS (not callable from the browser)
@@ -181,7 +197,7 @@ language sql stable security definer set search_path = public, pg_temp as $$
 $$;
 
 -- unlock_diary: wrong code / wrong passcode -> { unlocked:false } (plus locked + retry_after while throttled)
---               right passcode -> { unlocked:true, role:'owner'|'viewer', diary_id, diary_code, settings, pages, photos, daily_moods }
+--               right passcode -> { unlocked:true, role:'owner'|'viewer', diary_id, diary_code, settings, pages, photos, daily_moods, websites }
 create or replace function public.unlock_diary(p_code text, p_passcode_hash text, p_owner_token_hash text default null) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -217,7 +233,9 @@ begin
     'pages',  coalesce((select jsonb_agg(public._diary_page_json(p) order by p.page_order) from public.diary_pages p where p.diary_id = d.id), '[]'::jsonb),
     'photos', coalesce((select jsonb_agg(jsonb_build_object('asset_id', f.asset_id, 'page_id', f.page_id, 'storage_path', f.storage_path, 'caption', f.caption,
                           'is_memory', f.is_memory, 'meta', f.meta, 'created_at', public._diary_ms(f.created_at)) order by f.created_at) from public.diary_photos f where f.diary_id = d.id), '[]'::jsonb),
-    'daily_moods', coalesce((select jsonb_agg(jsonb_build_object('mood_date', m.mood_date, 'mood', m.mood) order by m.mood_date) from public.diary_daily_moods m where m.diary_id = d.id), '[]'::jsonb));
+    'daily_moods', coalesce((select jsonb_agg(jsonb_build_object('mood_date', m.mood_date, 'mood', m.mood) order by m.mood_date) from public.diary_daily_moods m where m.diary_id = d.id), '[]'::jsonb),
+    'websites', coalesce((select jsonb_agg(jsonb_build_object('site_id', w.site_id, 'page_id', w.page_id, 'title', w.title, 'entry_path', w.entry_path, 'preview_storage_path', w.preview_storage_path,
+                          'manifest', w.manifest, 'config', w.config, 'created_at', public._diary_ms(w.created_at)) order by w.created_at) from public.diary_websites w where w.diary_id = d.id), '[]'::jsonb));
 end $$;
 
 -- ---------------------------------------------------------------------------------------------------------------------
@@ -314,6 +332,63 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- delete_daily_mood: removes the day's row (upsert_daily_mood with an empty mood does the same; the app uses this one)
+create or replace function public.delete_daily_mood(p_diary_id uuid, p_owner_token_hash text, p_date date) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_rows int;
+begin
+  perform public._diary_assert_owner(p_diary_id, p_owner_token_hash);
+  if p_date is null then raise exception 'invalid_date' using errcode = '22023'; end if;
+  delete from public.diary_daily_moods where diary_id = p_diary_id and mood_date = p_date;
+  get diagnostics v_rows = row_count;
+  return jsonb_build_object('deleted', v_rows > 0);
+end $$;
+
+-- upsert_diary_website: registers an uploaded site. Its files are uploaded to the diary-sites bucket first, under <diary id>/websites/<site id>/ (the storage_path of every file).
+create or replace function public.upsert_diary_website(p_diary_id uuid, p_owner_token_hash text, p_site jsonb) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_id text := p_site->>'site_id'; v_prefix text; v_other uuid; v_entry text := p_site->>'entry_path'; v_prev text := nullif(p_site->>'preview_storage_path', ''); e jsonb; n int := 0;
+begin
+  perform public._diary_assert_owner(p_diary_id, p_owner_token_hash);
+  if v_id is null or v_id !~ '^[A-Za-z0-9_-]{6,60}$' then raise exception 'invalid_site' using errcode = '22023'; end if;
+  if v_entry is null or v_entry = '' or length(v_entry) > 300 or v_entry like '%..%' then raise exception 'invalid_site' using errcode = '22023'; end if;
+  if jsonb_typeof(p_site->'manifest') <> 'array' or jsonb_array_length(p_site->'manifest') > 1500 or length((p_site->'manifest')::text) > 600000 then raise exception 'invalid_manifest' using errcode = '22023'; end if;
+  v_prefix := p_diary_id::text || '/websites/' || v_id || '/';
+  for e in select * from jsonb_array_elements(p_site->'manifest') loop
+    if jsonb_typeof(e) <> 'object' or coalesce(e->>'storage_path', '') not like v_prefix || '%' or (e->>'storage_path') like '%..%' or length(coalesce(e->>'path', '')) not between 1 and 300 then
+      raise exception 'invalid_manifest' using errcode = '22023';
+    end if;
+    n := n + 1;
+  end loop;
+  if n = 0 then raise exception 'invalid_manifest' using errcode = '22023'; end if;
+  if v_prev is not null and (v_prev not like v_prefix || '%' or v_prev like '%..%') then raise exception 'invalid_site' using errcode = '22023'; end if;
+  select diary_id into v_other from public.diary_websites where site_id = v_id;
+  if v_other is not null and v_other <> p_diary_id then raise exception 'id_conflict' using errcode = '23505'; end if;
+  insert into public.diary_websites as t (site_id, diary_id, page_id, title, entry_path, preview_storage_path, manifest, config, created_at)
+  values (v_id, p_diary_id, nullif(p_site->>'page_id', ''), left(coalesce(p_site->>'title', ''), 200), v_entry, v_prev, p_site->'manifest',
+          case when jsonb_typeof(p_site->'config') = 'object' and length((p_site->'config')::text) < 4000 then p_site->'config' else '{}'::jsonb end,
+          to_timestamp(coalesce((p_site->>'created_at')::numeric, extract(epoch from now()) * 1000) / 1000.0))
+  on conflict (site_id) do update set page_id = excluded.page_id, title = excluded.title, entry_path = excluded.entry_path, preview_storage_path = excluded.preview_storage_path,
+    manifest = excluded.manifest, config = excluded.config
+  where t.diary_id = excluded.diary_id;
+  update public.diaries set updated_at = now() where id = p_diary_id;
+  return jsonb_build_object('ok', true, 'files', n);
+end $$;
+
+-- delete_diary_website -> { deleted, storage_paths }: the row goes first; the app then removes the listed files from the bucket (allowed once no row points at the site)
+create or replace function public.delete_diary_website(p_diary_id uuid, p_owner_token_hash text, p_site_id text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_manifest jsonb; v_prev text; v_paths jsonb;
+begin
+  perform public._diary_assert_owner(p_diary_id, p_owner_token_hash);
+  delete from public.diary_websites where site_id = p_site_id and diary_id = p_diary_id returning manifest, preview_storage_path into v_manifest, v_prev;
+  if v_manifest is null then return jsonb_build_object('deleted', false, 'storage_paths', '[]'::jsonb); end if;
+  select coalesce(jsonb_agg(distinct x), '[]'::jsonb) into v_paths from (select e->>'storage_path' as x from jsonb_array_elements(v_manifest) e union select v_prev) q where x is not null;
+  update public.diaries set updated_at = now() where id = p_diary_id;
+  return jsonb_build_object('deleted', true, 'storage_paths', v_paths);
+end $$;
+
 -- update_diary_settings: merges the keys sent into the stored settings (small JSON object only)
 create or replace function public.update_diary_settings(p_diary_id uuid, p_owner_token_hash text, p_settings jsonb) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -331,19 +406,23 @@ revoke all on function public._diary_norm_code(text), public._diary_hash(text), 
 revoke all on function public.create_diary(text, text, text), public.check_diary_exists(text), public.unlock_diary(text, text, text),
   public.upsert_diary_page(uuid, text, jsonb), public.upsert_diary_pages(uuid, text, jsonb), public.reorder_diary_pages(uuid, text, text[]),
   public.delete_diary_page(uuid, text, text), public.upsert_diary_photo(uuid, text, jsonb), public.delete_diary_photo(uuid, text, text),
-  public.upsert_daily_mood(uuid, text, date, text), public.update_diary_settings(uuid, text, jsonb) from public;
+  public.upsert_daily_mood(uuid, text, date, text), public.delete_daily_mood(uuid, text, date), public.upsert_diary_website(uuid, text, jsonb), public.delete_diary_website(uuid, text, text), public.update_diary_settings(uuid, text, jsonb) from public;
 grant execute on function public.create_diary(text, text, text), public.check_diary_exists(text), public.unlock_diary(text, text, text),
   public.upsert_diary_page(uuid, text, jsonb), public.upsert_diary_pages(uuid, text, jsonb), public.reorder_diary_pages(uuid, text, text[]),
   public.delete_diary_page(uuid, text, text), public.upsert_diary_photo(uuid, text, jsonb), public.delete_diary_photo(uuid, text, text),
-  public.upsert_daily_mood(uuid, text, date, text), public.update_diary_settings(uuid, text, jsonb) to anon, authenticated;
+  public.upsert_daily_mood(uuid, text, date, text), public.delete_daily_mood(uuid, text, date), public.upsert_diary_website(uuid, text, jsonb), public.delete_diary_website(uuid, text, text), public.update_diary_settings(uuid, text, jsonb) to anon, authenticated;
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- 6. STORAGE: the public "diary-media" bucket for photos
 --    Files are read through their public URL, whose path ('<diary id>/<random photo id>.<ext>') cannot be guessed or listed.
 --    Storage cannot see the Owner Key, so its policies are deliberately narrow:
 --      * INSERT only into the folder of an existing diary (never overwrite: there is no UPDATE policy);
---      * DELETE only a file that no diary_photos row points at (the owner un-registers a photo through the RPC first).
---    A viewer who knows a diary id could therefore add stray files, but can not change, replace or delete a registered photo.
+--      * SELECT and DELETE only for a file that no diary_photos row points at. The owner first un-registers a photo through the
+--        delete_diary_photo() RPC, and only then removes its file. Storage looks an object up (SELECT) before it deletes it, so
+--        DELETE alone silently removes NOTHING: remove() answers "ok" with an empty list and the file stays in the bucket.
+--        (That was the cause of pictures staying in the bucket after they were deleted in the diary.)
+--    Because the SELECT policy covers unregistered files only, a registered photo can never be listed, replaced or deleted through
+--    the API, and the bucket can not be listed for photos in use. A viewer who knows a diary id could add stray files, nothing more.
 -- ---------------------------------------------------------------------------------------------------------------------
 create or replace function public._diary_media_path_ok(p_name text) returns boolean
 language sql stable security definer set search_path = public, pg_temp as $$
@@ -365,8 +444,45 @@ drop policy if exists "diary-media: add to an existing diary" on storage.objects
 create policy "diary-media: add to an existing diary" on storage.objects for insert to anon, authenticated
   with check (bucket_id = 'diary-media' and public._diary_media_path_ok(name));
 
+drop policy if exists "diary-media: find unregistered files" on storage.objects;
+create policy "diary-media: find unregistered files" on storage.objects for select to anon, authenticated
+  using (bucket_id = 'diary-media' and public._diary_media_orphan(name));
+
 drop policy if exists "diary-media: remove unregistered files" on storage.objects;
 create policy "diary-media: remove unregistered files" on storage.objects for delete to anon, authenticated
   using (bucket_id = 'diary-media' and public._diary_media_orphan(name));
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 7. STORAGE: the public "diary-sites" bucket for uploaded websites (<diary id>/websites/<site id>/<file>)
+--    Same idea as diary-media: unguessable paths, read through the public URL (the app downloads the files and serves them itself, with the right content types),
+--    files can only be ADDED inside an existing diary's websites folder, and only be found / deleted once no diary_websites row points at the site
+--    (the owner deletes the row with delete_diary_website() first).
+-- ---------------------------------------------------------------------------------------------------------------------
+create or replace function public._diary_site_path_ok(p_name text) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select p_name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/websites/[A-Za-z0-9_-]{6,60}/[A-Za-z0-9_.-]{1,150}$'
+     and exists (select 1 from public.diaries d where d.id = split_part(p_name, '/', 1)::uuid)
+$$;
+create or replace function public._diary_site_orphan(p_name text) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select p_name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/websites/[A-Za-z0-9_-]{6,60}/'
+     and not exists (select 1 from public.diary_websites w where w.diary_id = split_part(p_name, '/', 1)::uuid and w.site_id = split_part(p_name, '/', 3))
+$$;
+revoke all on function public._diary_site_path_ok(text), public._diary_site_orphan(text) from public;
+grant execute on function public._diary_site_path_ok(text), public._diary_site_orphan(text) to anon, authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('diary-sites', 'diary-sites', true, 47185920, null)
+on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit, allowed_mime_types = null;
+
+drop policy if exists "diary-sites: add to an existing diary" on storage.objects;
+create policy "diary-sites: add to an existing diary" on storage.objects for insert to anon, authenticated
+  with check (bucket_id = 'diary-sites' and public._diary_site_path_ok(name));
+drop policy if exists "diary-sites: find unregistered files" on storage.objects;
+create policy "diary-sites: find unregistered files" on storage.objects for select to anon, authenticated
+  using (bucket_id = 'diary-sites' and public._diary_site_orphan(name));
+drop policy if exists "diary-sites: remove unregistered files" on storage.objects;
+create policy "diary-sites: remove unregistered files" on storage.objects for delete to anon, authenticated
+  using (bucket_id = 'diary-sites' and public._diary_site_orphan(name));
 
 -- done. Next: put your project URL and anon key into supabase-config.js (see docs/CLOUD_SYNC.md)

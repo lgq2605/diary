@@ -24,7 +24,7 @@
 (() => {
   'use strict';
   const Docs = window.DiaryDocs; if (!Docs) return;
-  const CFG = window.DIARY_SUPABASE || {}, BUCKET = 'diary-media', COVER = Docs.COVER_ID;
+  const CFG = window.DIARY_SUPABASE || {}, BUCKET = 'diary-media', SITES_BUCKET = 'diary-sites', COVER = Docs.COVER_ID;
   const CODE_RE = /^[A-Z0-9][A-Z0-9_-]{2,31}$/;
 
   /* ---------- small helpers ---------- */
@@ -190,8 +190,23 @@
     const settings = {}; SETTING_KEYS.forEach(k => { if (P.settings && k in P.settings) settings[k] = P.settings[k]; });
     return { recs, order, bm, daily, photos, memories, settings, ids: new Set((P.pages || []).map(r => r.id)) };
   }
-  const newOutbox = () => ({ v: 1, pages: {}, removed: [], daily: {}, photos: {}, photoDeletes: {}, settings: false, order: false, seed: false });
-  function readOutbox(o) { const b = newOutbox(); if (o && o.v === 1) Object.keys(b).forEach(k => { if (o[k] !== undefined) b[k] = o[k]; }); return b; }
+  /* The outbox. `pending_deletes` is the queue of things that were deleted here and still have to be deleted in the cloud:
+       { entity_type: 'page' | 'photo' | 'daily_mood' | 'website', entity_id, storage_path, diary_id, at }   (a website also carries storage_paths: every file to remove from the bucket)
+     It is saved with the rest of the outbox in IndexedDB, so a delete made offline (or one that failed) is retried on reconnect and at the next unlock, and the item can not come back. */
+  const newOutbox = () => ({ v: 2, pages: {}, daily: {}, photos: {}, websites: {}, pending_deletes: [], settings: false, order: false, seed: false });
+  const isDel = (ob, type, id) => ob.pending_deletes.some(d => d.entity_type === type && d.entity_id === id);
+  const delIds = (ob, type) => ob.pending_deletes.filter(d => d.entity_type === type).map(d => d.entity_id);
+  function addDel(ob, type, id, path) { if (isDel(ob, type, id)) return false; ob.pending_deletes.push({ entity_type: type, entity_id: id, storage_path: path || null, diary_id: S ? S.diaryId : null, at: Date.now() }); return true; }
+  const dropDel = (ob, type, id) => { ob.pending_deletes = ob.pending_deletes.filter(d => !(d.entity_type === type && d.entity_id === id)); };
+  function readOutbox(o) {
+    const b = newOutbox(); if (!o || (o.v !== 1 && o.v !== 2)) return b;
+    Object.keys(b).forEach(k => { if (o[k] !== undefined && k !== 'v') b[k] = o[k]; });
+    if (o.v === 1) {                                                                       // the first version kept three separate lists
+      (o.removed || []).forEach(id => addDel(b, 'page', id)); Object.keys(o.photoDeletes || {}).forEach(id => addDel(b, 'photo', id));
+      Object.keys(b.daily).forEach(d => { if (!b.daily[d]) { delete b.daily[d]; addDel(b, 'daily_mood', d); } });
+    }
+    return b;
+  }
 
   /* The merge. A viewer simply takes the cloud copy. An owner keeps what is still waiting in the outbox (it is newer than the cloud by definition),
      takes the cloud copy of everything else, and queues local pages the cloud does not know (made offline, or an earlier diary moved in). */
@@ -204,7 +219,7 @@
     });
     if (owner && !P.pages.length) { ob.seed = true; ob.order = true; return null; }   // a brand-new diary: this device's own (blank or moved-in) book is the first copy, everything goes up
     if (!owner || !local) return take();
-    const L = new Map((local.pages || []).map(r => [r.id, r])), removed = new Set(ob.removed), pages = [], keptPending = new Set();
+    const L = new Map((local.pages || []).map(r => [r.id, r])), removed = new Set(delIds(ob, 'page')), pages = [], keptPending = new Set();
     const ids = new Set([...C.recs.keys(), ...L.keys()]);
     for (const id of ids) {
       if (removed.has(id)) continue;
@@ -221,11 +236,12 @@
     order.forEach(id => { if (!C.ids.has(id) && !ob.pages[id]) ob.pages[id] = Date.now(); });         // a blank page made offline still needs a row
     if (order.some(id => !C.ids.has(id))) ob.order = true;
     const lx = local.extras || {}, ldm = lx.dailyMood || {}, daily = Object.assign({}, C.daily);
-    Object.keys(ob.daily).forEach(d => { if (ob.daily[d]) daily[d] = ldm[d] || ob.daily[d]; else delete daily[d]; });
+    Object.keys(ob.daily).forEach(d => { daily[d] = ldm[d] || ob.daily[d]; });
+    delIds(ob, 'daily_mood').forEach(d => { delete daily[d]; });                       // a mood deleted here stays deleted
     const lbm = new Set((lx.bookmarks || []).map(b => b.pageId)), lbmObj = new Map((lx.bookmarks || []).map(b => [b.pageId, b]));
     const bookmarks = order.filter(id => (keptPending.has(id) && ob.pages[id] !== undefined ? lbm.has(id) : C.bm.has(id))).map(id => lbmObj.get(id) || { id: 'bm_' + id, pageId: id, createdAt: Date.now() });
     const mem = [], seen = new Set(), key = m => m.assetId + '|' + m.pageId;
-    C.memories.forEach(m => { if (!ob.photos[m.assetId] && !seen.has(key(m))) { seen.add(key(m)); mem.push(m); } });
+    C.memories.forEach(m => { if (!ob.photos[m.assetId] && !isDel(ob, 'photo', m.assetId) && !seen.has(key(m))) { seen.add(key(m)); mem.push(m); } });
     (lx.memories || []).forEach(m => { if ((ob.photos[m.assetId] || !C.photos.has(m.assetId)) && !seen.has(key(m))) { seen.add(key(m)); mem.push(m); if (!C.photos.has(m.assetId)) ob.photos[m.assetId] = ob.photos[m.assetId] || Date.now(); } });
     const settings = Object.assign({}, C.settings, ob.settings ? local.settings : {});
     return { data: { schema: Docs.SCHEMA, order, settings, pages, extras: { dailyMood: daily, bookmarks, memories: mem } }, persist: true };
@@ -251,25 +267,52 @@
       });
       if (seed) LS.del('diary-seed-legacy:' + S.code);
       if (S.payload) registerPayload(S.payload);
+      await loadSites();
       if (role === 'owner' && S.backend === 'cloud') startEngine();
       if (role === 'owner' && S.backend === 'local') DiaryStore.setSweepHook(null);
     })();
     return hydrating;
   }
+  /* The diary's uploaded websites: the cloud's list (this diary only: it came with the unlock) wins, except what is still waiting in the outbox here. Handed to the portals. */
+  const siteFromRow = w => ({ id: w.site_id, title: w.title, entryPath: w.entry_path, pageId: w.page_id, createdAt: +w.created_at || 0, manifest: w.manifest || [], config: w.config || {},
+    previewPath: ((w.manifest || []).find(m => m.storage_path === w.preview_storage_path) || {}).path || null });
+  const siteToRow = r => ({ site_id: r.id, page_id: r.pageId || null, title: r.title, entry_path: r.entryPath, preview_storage_path: ((r.manifest || []).find(m => m.path === r.previewPath) || {}).storage_path || null,
+    manifest: r.manifest, config: r.config || {}, created_at: r.createdAt || Date.now() });
+  async function loadSites() {
+    let local = []; try { local = await DiaryStore.sites.list(); } catch (e) { /* none */ }
+    let list = local;
+    if (S.payload && S.payload.websites) {
+      const gone = new Set(delIds(S.ob, 'website')), pend = S.ob.websites || {}, byId = new Map((S.payload.websites || []).map(siteFromRow).filter(x => !gone.has(x.id)).map(x => [x.id, x]));
+      local.forEach(l => { if (pend[l.id] !== undefined && !gone.has(l.id)) byId.set(l.id, l); });      // an upload that has not reached the cloud yet
+      list = [...byId.values()];
+      await DiaryStore.sites.replaceAll(list);
+      for (const l of local) if (!byId.has(l.id)) { try { await DiaryStore.siteFiles.removeSite(S.diaryId, l.id); } catch (e) { /* the files of a site deleted elsewhere */ } }
+      S.siteDone = new Set(); (S.payload.websites || []).forEach(w => (w.manifest || []).forEach(m => S.siteDone.add(m.storage_path)));
+    }
+    if (window.DiaryPortal && DiaryPortal.setSites) DiaryPortal.setSites(list, S.diaryId);
+  }
+  /* one file of an uploaded website, from the public bucket (the page stores it in IndexedDB; the service worker then serves it) */
+  async function fetchSiteFile(m) {
+    if (!sb || !m || !m.storage_path) throw new Error('missing');
+    let res; try { res = await fetch(sb.storage.from(SITES_BUCKET).getPublicUrl(m.storage_path).data.publicUrl, { cache: 'no-store' }); } catch (e) { throw new Error('offline'); }
+    if (!res.ok) throw new Error('missing');
+    const b = await res.blob(); return new Blob([b], { type: m.type || b.type });
+  }
   function registerPayload(P) {
     S.photoRows = new Map(); S.photoSig = new Map(); S.cloudIds = new Set((P.pages || []).map(r => r.id));
-    const list = (P.photos || []).map(f => {
+    const list = (P.photos || []).filter(f => !(S.ob && isDel(S.ob, 'photo', f.asset_id))).map(f => {
       S.photoRows.set(f.asset_id, { path: f.storage_path, created: +f.created_at || 0 });
       S.photoSig.set(f.asset_id, JSON.stringify([f.page_id || null, f.caption || '', pickMeta(f.meta), !!f.is_memory]));
       return { id: f.asset_id, url: sb.storage.from(BUCKET).getPublicUrl(f.storage_path).data.publicUrl, type: (f.meta || {}).type, name: (f.meta || {}).name, w: (f.meta || {}).nw, h: (f.meta || {}).nh, createdAt: +f.created_at || 0 };
     });
+    (P.photos || []).forEach(f => { if (S.ob && isDel(S.ob, 'photo', f.asset_id)) S.photoRows.set(f.asset_id, { path: f.storage_path, created: +f.created_at || 0 }); });
     DiaryStore.registerRemote(list);
   }
   const pickMeta = m => { m = m || {}; return { nw: m.nw || 0, nh: m.nh || 0, width: m.width || 0, align: m.align || '', type: m.type || '', name: m.name || '', bytes: m.bytes || 0 }; };
 
   /* ---------- the engine: outbox -> cloud (owner only) ---------- */
   let state = 'idle', retry = 0, flushing = false, again = false, saveT = 0, runT = 0, retryT = 0, lastDaily = {}, lastBm = new Set(), lastMem = new Set();
-  const pendingCount = () => { const o = S && S.ob; return o ? Object.keys(o.pages).length + o.removed.length + Object.keys(o.daily).length + Object.keys(o.photos).length + Object.keys(o.photoDeletes).length + (o.settings ? 1 : 0) + (o.order ? 1 : 0) + (o.seed ? 1 : 0) : 0; };
+  const pendingCount = () => { const o = S && S.ob; return o ? Object.keys(o.pages).length + o.pending_deletes.length + Object.keys(o.daily).length + Object.keys(o.photos).length + Object.keys(o.websites || {}).length + (o.settings ? 1 : 0) + (o.order ? 1 : 0) + (o.seed ? 1 : 0) : 0; };
   const online = () => navigator.onLine !== false;
   function setState(st, title) {
     state = st; stateTitle = title || '';
@@ -302,11 +345,14 @@
     const ob = S.ob, now = Date.now();
     switch (e.type) {
       case 'change': case 'meta': ob.pages[e.id] = now; break;
-      case 'pages': if (e.action === 'add') { ob.pages[e.id] = now; ob.order = true; } else if (e.action === 'remove') { delete ob.pages[e.id]; if (!ob.removed.includes(e.id)) ob.removed.push(e.id); ob.order = true; } break;
+      case 'pages': if (e.action === 'add') { ob.pages[e.id] = now; ob.order = true; } else if (e.action === 'remove') { delete ob.pages[e.id]; addDel(ob, 'page', e.id); ob.order = true; } break;
       case 'settings': ob.settings = true; break;
-      case 'import': ob.seed = true; ob.order = true; Docs.pageIds().forEach(id => { ob.removed = ob.removed.filter(x => x !== id); }); break;
+      case 'import': {                                                                // a restored backup: everything goes up, and pages the cloud has but the backup does not are deleted
+        ob.seed = true; ob.order = true; const keep = new Set(Docs.pageIds()); keep.forEach(id => dropDel(ob, 'page', id));
+        (S.cloudIds || new Set()).forEach(id => { if (id !== COVER && !keep.has(id)) addDel(ob, 'page', id); }); break;
+      }
       case 'extras': {
-        if (e.what === 'daily') { const cur = Docs.dailyMoods(); new Set([...Object.keys(cur), ...Object.keys(lastDaily)]).forEach(d => { if ((cur[d] || null) !== (lastDaily[d] || null)) ob.daily[d] = cur[d] || null; }); lastDaily = cur; }
+        if (e.what === 'daily') { const cur = Docs.dailyMoods(); new Set([...Object.keys(cur), ...Object.keys(lastDaily)]).forEach(d => { if ((cur[d] || null) !== (lastDaily[d] || null)) { if (cur[d]) { ob.daily[d] = cur[d]; dropDel(ob, 'daily_mood', d); } else { delete ob.daily[d]; addDel(ob, 'daily_mood', d); } } }); lastDaily = cur; }
         else if (e.what === 'bookmarks') { const cur = new Set(Docs.bookmarks().map(b => b.pageId)); new Set([...cur, ...lastBm]).forEach(id => { if (cur.has(id) !== lastBm.has(id)) ob.pages[id] = now; }); lastBm = cur; }
         else if (e.what === 'memories') { const cur = new Set(Docs.memories().map(m => m.assetId + '|' + m.pageId)); new Set([...cur, ...lastMem]).forEach(k => { if (cur.has(k) !== lastMem.has(k)) ob.photos[k.split('|')[0]] = now; }); lastMem = cur; }
         break;
@@ -356,13 +402,16 @@
     const ob = S.ob, snap = clone(ob);
     try {
       const exp = Docs.export(), recs = new Map(exp.pages.map(p => [p.id, p])), order = exp.order, nowMs = Date.now();
-      const everything = snap.seed;
-      for (const id of snap.removed) { await wr('delete_diary_page', { p_page_id: id }); S.cloudIds.delete(id); }
+      const everything = snap.seed, dels = type => snap.pending_deletes.filter(d => d.entity_type === type);
+      const settle = d => { ob.pending_deletes = ob.pending_deletes.filter(x => !(x.entity_type === d.entity_type && x.entity_id === d.entity_id && x.at === d.at)); persistOb(); };
+      const usedNow = new Set(); exp.pages.forEach(p => assetsIn(p.doc, []).forEach(n => usedNow.add(n.attrs.assetId)));
+      dels('photo').forEach(d => { if (usedNow.has(d.entity_id)) settle(d); });                  // the photo is on a page again (an undo): it must not be deleted
+      for (const d of dels('page')) { await wr('delete_diary_page', { p_page_id: d.entity_id }); S.cloudIds.delete(d.entity_id); settle(d); }
       const ids = everything ? [COVER].concat(order) : Object.keys(snap.pages).filter(id => id === COVER || order.includes(id));
       /* photos first (a page must never point at a file that is not there), then the pages that use them */
       const where = new Map();
       for (const id of new Set([...ids, ...order])) { const r = recs.get(id); if (r) assetsIn(r.doc, []).forEach(n => { if (!where.has(n.attrs.assetId)) where.set(n.attrs.assetId, { pageId: id, attrs: n.attrs }); }); }
-      const want = new Set(Object.keys(snap.photos)); ids.forEach(id => { const r = recs.get(id); if (r) assetsIn(r.doc, []).forEach(n => want.add(n.attrs.assetId)); });
+      const want = new Set(Object.keys(snap.photos).filter(a => !isDel(ob, 'photo', a))); ids.forEach(id => { const r = recs.get(id); if (r) assetsIn(r.doc, []).forEach(n => want.add(n.attrs.assetId)); });
       if (everything) Docs.memories().forEach(m => want.add(m.assetId));
       for (const aid of want) await pushPhoto(aid, where);
       const rows = ids.map(id => pageRow(id, recs.get(id), order.indexOf(id), (snap.pages[id] || nowMs)));
@@ -372,19 +421,28 @@
         if (skipped) S.stale = true;                                                      // the cloud has a newer copy of some page: pick it up at the next unlock
         chunk.forEach(c => S.cloudIds.add(c.id));
       }
-      if (snap.order || snap.seed || snap.removed.length) await wr('reorder_diary_pages', { p_order: order });
-      for (const d of Object.keys(snap.daily)) await wr('upsert_daily_mood', { p_date: d, p_mood: snap.daily[d] || '' });
+      if (snap.order || snap.seed || dels('page').length) await wr('reorder_diary_pages', { p_order: order });
+      for (const sid of Object.keys(snap.websites || {})) await pushWebsite(sid);
+      for (const d of Object.keys(snap.daily)) await wr('upsert_daily_mood', { p_date: d, p_mood: snap.daily[d] });
       if (snap.settings || snap.seed) await wr('update_diary_settings', { p_settings: { pageNumbers: !!Docs.getSetting('pageNumbers') } });
-      for (const aid of Object.keys(snap.photoDeletes)) {
-        const r = await wr('delete_diary_photo', { p_asset_id: aid }); S.photoRows.delete(aid); S.photoSig.delete(aid);
-        if (r && r.storage_path) { try { await sb.storage.from(BUCKET).remove([r.storage_path]); } catch (e) { /* a stray file at worst */ } }
+      for (const d of dels('daily_mood')) { await wr('delete_daily_mood', { p_date: d.entity_id }); settle(d); }
+      for (const d of dels('website')) {                                                 // the row first (the server lists the files), then every file of the site, then check
+        const r = await wr('delete_diary_website', { p_site_id: d.entity_id }), paths = [...new Set([...((r && r.storage_paths) || []), ...(d.storage_paths || [])])];
+        const live = ob.pending_deletes.find(x => x.entity_type === 'website' && x.entity_id === d.entity_id); if (live) { live.storage_paths = paths; persistOb(); }
+        await removeFiles(SITES_BUCKET, paths); settle(d);
+      }
+      for (const d of dels('photo')) {                                                  // 1. the database row (the server says where the file is), 2. the file in the bucket, 3. verify it is gone
+        if (!isDel(ob, 'photo', d.entity_id)) continue;
+        const r = await wr('delete_diary_photo', { p_asset_id: d.entity_id }), known = S.photoRows.get(d.entity_id), path = (r && r.storage_path) || d.storage_path || (known && known.path) || null;
+        const live = ob.pending_deletes.find(x => x.entity_type === 'photo' && x.entity_id === d.entity_id); if (live && path) { live.storage_path = path; persistOb(); }   // (kept in the queue: the file may still be there if the next step fails)
+        if (path) await removeFile(path);
+        S.photoRows.delete(d.entity_id); S.photoSig.delete(d.entity_id); settle(d);
       }
       /* only what was sent is now done: an item changed again during the upload keeps its newer mark */
       ids.forEach(id => { if (ob.pages[id] === snap.pages[id]) delete ob.pages[id]; else if (everything && ob.pages[id] === undefined) { /* nothing to clear */ } });
-      ob.removed = ob.removed.filter(id => !snap.removed.includes(id));
       Object.keys(snap.daily).forEach(d => { if (ob.daily[d] === snap.daily[d]) delete ob.daily[d]; });
       Object.keys(snap.photos).forEach(a => { if (ob.photos[a] === snap.photos[a]) delete ob.photos[a]; });
-      Object.keys(snap.photoDeletes).forEach(a => { if (ob.photoDeletes[a] === snap.photoDeletes[a]) delete ob.photoDeletes[a]; });
+      Object.keys(snap.websites || {}).forEach(a => { if (ob.websites[a] === snap.websites[a]) delete ob.websites[a]; });
       if (snap.settings && !wasChanged(ob.settings, snap.settings)) ob.settings = false;
       if (snap.order) ob.order = false;
       if (snap.seed) ob.seed = false;
@@ -395,16 +453,47 @@
       if (e.net || !online()) { setState('offline'); clearTimeout(retryT); retryT = setTimeout(() => schedule(0), 15000); return; }   // the 'online' event may never come (a server that is down while the network is up)
       console.error('Diary sync failed', e);
       if (e.notOwner) { setState('error', 'The Owner Key was not accepted by the cloud. Enter it again in Settings.'); return; }
+      if (e.storage) { setState('error', e.message); return; }                                    // retried at the next unlock: nothing here will fix the policy by waiting
       setState('error', e.message); retry = Math.min(retry + 1, 5); clearTimeout(retryT); retryT = setTimeout(() => schedule(0), Math.min(60000, 4000 * 2 ** retry)); return;
     }
     flushing = false;
     if (again || pendingCount()) { again = false; schedule(pendingCount() ? 400 : 0); } else setState('saved');
   }
   const wasChanged = (a, b) => a !== b;
+  /* Remove a photo's file from the bucket and check that it really went. Storage answers "ok" with an empty list when a policy hides the object, so the answer alone proves nothing:
+     the public address is asked as well (with a fresh query string, so no cached copy answers). */
+  async function removeFile(path, bucket) {
+    bucket = bucket || BUCKET;
+    let res; try { res = await withTimeout(sb.storage.from(bucket).remove([path]), 30000); } catch (e) { throw Object.assign(new Error('Network error'), { net: true }); }
+    if (res.error) throw Object.assign(new Error(res.error.message || 'The photo file could not be removed'), { net: /fetch|network|load failed/i.test(res.error.message || '') });
+    let there; try { there = (await fetch(sb.storage.from(bucket).getPublicUrl(path).data.publicUrl + '?gone=' + Date.now(), { method: 'HEAD', cache: 'no-store' })).ok; } catch (e) { throw Object.assign(new Error('Network error'), { net: true }); }
+    if (there) throw Object.assign(new Error('A deleted photo is still in the cloud storage. Run supabase-schema.sql again: it adds the storage policy that lets the app remove files.'), { storage: true });
+  }
+  async function removeFiles(bucket, paths) {                                           // many files (a website): in chunks, each chunk verified through its first file
+    for (let i = 0; i < paths.length; i += 40) { const chunk = paths.slice(i, i + 40); await removeFile(chunk[0], bucket); if (chunk.length > 1) { const res = await withTimeout(sb.storage.from(bucket).remove(chunk.slice(1)), 60000).catch(() => { throw Object.assign(new Error('Network error'), { net: true }); }); if (res.error) throw Object.assign(new Error(res.error.message || 'The website files could not be removed'), { net: /fetch|network/i.test(res.error.message || '') }); } }
+  }
+  /* an uploaded website goes up: every file into the diary-sites bucket (under <diary id>/websites/<site id>/), then the row that lists them */
+  async function pushWebsite(id) {
+    assertOwner();
+    const rec = (await DiaryStore.sites.list()).find(x => x.id === id); if (!rec) return;           // deleted in the meantime
+    if (!S.siteDone) S.siteDone = new Set();
+    let i = 0; const todo = rec.manifest;
+    const up = async () => {
+      for (;;) {
+        const m = todo[i++]; if (!m) return; if (S.siteDone.has(m.storage_path)) continue;
+        const r = await DiaryStore.siteFiles.get(S.diaryId, id, m.path); if (!r) continue;               // not on this device: it must already be in the cloud
+        const res = await withTimeout(sb.storage.from(SITES_BUCKET).upload(m.storage_path, r.blob, { contentType: m.type || 'application/octet-stream', upsert: false, cacheControl: '31536000' }), 180000).catch(e => { throw Object.assign(new Error(e.message), { net: true }); });
+        if (res.error && !/exists|duplicate/i.test(res.error.message || '')) throw wrapErr(Object.assign({}, res.error, { message: res.error.message || 'Upload failed', code: res.error.statusCode || res.error.code }));
+        S.siteDone.add(m.storage_path);
+      }
+    };
+    await Promise.all([up(), up(), up()]);
+    await wr('upsert_diary_website', { p_site: siteToRow(rec) });
+  }
   function sweepCloud(used) {                                                           // called by diary-store.js after it removed the unused local photos
     if (!engine || !isOwner() || !S.synced || !S.photoRows) return;
     const cutoff = Date.now() - 600000; let any = false;
-    S.photoRows.forEach((row, id) => { if (!used.has(id) && row.created < cutoff && !S.ob.photoDeletes[id]) { S.ob.photoDeletes[id] = Date.now(); any = true; } });
+    S.photoRows.forEach((row, id) => { if (!used.has(id) && row.created < cutoff && addDel(S.ob, 'photo', id, row.path)) any = true; });
     if (any) { persistOb(); schedule(3000); }
   }
 
@@ -423,6 +512,7 @@
         S.payload = r; S.ob = newOutbox(); const m = merge(null, r, S.ob, false);
         setRole('owner'); registerPayload(r); S.synced = true;
         if (m) Docs.import(m.data);
+        await loadSites();
         startEngine();
       } else setRole('owner');
       return { ok: true };
@@ -440,8 +530,19 @@
     lastCode: () => LS.get(LAST_K) || '', pending: () => pendingCount(), syncing: () => engine && isOwner() && (flushing || (pendingCount() > 0 && online())),
     info: () => ({ code: S ? S.code : null, role: S ? S.role : null, mode: S ? S.backend : (configured ? 'cloud' : 'local'), state, stateTitle, pending: pendingCount(), offline: !!(S && S.offline), synced: !!(S && S.synced) }),
     flush: () => { saveNow(); return flush(); },
+    /* something was deleted here: delete it in the cloud as well (photos: row + file). Kept in the outbox until it is done, so offline deletes are not lost. */
+    queueWebsite(id) { if (!engine || !isOwner() || !id) return false; S.ob.websites[id] = Date.now(); persistOb(); setState('syncing'); schedule(); return true; },
+    fetchSiteFile, diaryId: () => (S ? S.diaryId : null),
+    queueDelete(d) {
+      if (!engine || !isOwner() || !d || !d.entity_id) return false;
+      if (d.entity_type === 'website') { delete S.ob.websites[d.entity_id]; addDel(S.ob, 'website', d.entity_id); const e = S.ob.pending_deletes.find(x => x.entity_type === 'website' && x.entity_id === d.entity_id); if (e) e.storage_paths = (d.storage_paths || []).slice(0, 1600); persistOb(); setState('syncing'); schedule(); return true; }
+      if (d.entity_type === 'photo') { delete S.ob.photos[d.entity_id]; const row = S.photoRows && S.photoRows.get(d.entity_id); addDel(S.ob, 'photo', d.entity_id, d.storage_path || (row && row.path) || null); }
+      else addDel(S.ob, d.entity_type, d.entity_id, d.storage_path);
+      persistOb(); setState('syncing'); schedule(); return true;
+    },
+    cancelDelete(type, id) { if (S && S.ob && isDel(S.ob, type, id)) { dropDel(S.ob, type, id); persistOb(); } },
     onRole: fn => { roleSubs.add(fn); return () => roleSubs.delete(fn); }, onState: fn => { subsState.add(fn); return () => subsState.delete(fn); },
-    _t: { merge, rowsToData, sha256, sha256Fallback, newOutbox, newOwnerKey, pageRow, assetsIn, passHashOf, ownerHashOf }
+    _t: { merge, rowsToData, sha256, sha256Fallback, newOutbox, readOutbox, addDel, isDel, dropDel, newOwnerKey, pageRow, assetsIn, passHashOf, ownerHashOf }
   };
 
   /* an update must never reload the page while something has not reached the cloud yet (pwa.js asks) */

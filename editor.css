@@ -223,3 +223,28 @@ html{touch-action:pan-y pinch-zoom}
    The same rule is enforced in the data layer (DiaryDocs.setReadOnly), so these rules only tidy the screen. */
 html[data-role=viewer] #ed-btn,html[data-role=viewer] .ed-addb,html[data-role=viewer] .ed-numsb,html[data-role=viewer] .ed-pt,html[data-role=viewer] .ed-tb,html[data-role=viewer] .ed-figbar,html[data-role=viewer] .ed-pop.pt-pop{display:none!important}
 html[data-role=viewer] .ed-nav .ed-sep{display:none}
+
+/* confirmation card (dialog.js): the same cream paper and burgundy ink as the welcome letter */
+.dd{position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(36,20,9,.38);opacity:0;transition:opacity .35s ease}
+.dd.on{opacity:1}
+.dd-card{position:relative;width:min(92vw,380px);padding:1.5rem 1.6rem 1.25rem;text-align:center;border-radius:6px;color:#5a3a22;
+ background:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence baseFrequency='.8' numOctaves='2'/><feColorMatrix values='0 0 0 0 .45 0 0 0 0 .33 0 0 0 0 .2 0 0 0 .1 0'/></filter><rect width='160' height='160' filter='url(%23n)'/></svg>"),linear-gradient(160deg,#fdf7e8,#f4e7ca 70%,#efdcb8);border:1px solid rgba(139,107,66,.5);box-shadow:0 24px 60px rgba(36,18,6,.55),0 2px 0 rgba(255,255,255,.6) inset;transform:translateY(10px);transition:transform .45s cubic-bezier(.2,.8,.2,1)}
+.dd.on .dd-card{transform:none}
+.dd-card::before{content:"";position:absolute;inset:7px;border:1px solid rgba(142,42,67,.26);border-radius:3px;pointer-events:none}
+.dd-t{margin:.1em 0 .35em;font:400 clamp(1.9rem,7vw,2.3rem)/1.1 'Great Vibes','Brush Script MT',cursive;color:#7a3340}
+.dd-b{margin:0 auto 1.1rem;max-width:32ch;font:italic 600 1.1rem/1.4 'Cormorant Garamond',Georgia,serif;color:#6b4528}
+.dd-btns{display:flex;justify-content:center;gap:.7rem;flex-wrap:wrap}
+.dd-btns button{min-width:8.2rem;padding:.55em 1.2em;border-radius:999px;font:italic 600 1.08rem 'Cormorant Garamond',Georgia,serif;cursor:pointer;transition:background .25s,transform .25s,box-shadow .25s}
+.dd-no{color:#6b4528;background:rgba(255,250,236,.7);border:1px solid rgba(139,107,66,.55)}
+.dd-no:hover{background:#fffaf0}
+.dd-yes{color:#fff7ea;background:linear-gradient(#a03a52,#7e2a3f);border:1px solid #6a2133;box-shadow:0 3px 10px rgba(110,30,55,.35)}
+.dd-yes:hover{transform:translateY(-1px);box-shadow:0 5px 14px rgba(110,30,55,.42)}
+.dd-btns button:focus-visible{outline:2px solid rgba(142,42,67,.6);outline-offset:3px}
+html[data-theme=night] .dd-card{background:linear-gradient(160deg,#ebdfc4,#e0d0ae 70%,#d8c59f)}
+@media (prefers-reduced-motion:reduce){.dd,.dd-card{transition:opacity .15s}}
+.ed-pt .pt-del:hover:not(:disabled){color:#8e2a43}
+
+/* the Websites menu of the tool bar: a row per website with its delete cross */
+.ed-orow{display:flex;align-items:stretch}.ed-orow .ed-o{flex:1;min-width:0}
+.ed-odel{flex:none;width:2.2em;display:flex;align-items:center;justify-content:center;background:none;border:0;border-radius:6px;color:rgba(107,69,40,.65);cursor:pointer}
+.ed-odel svg{width:1em;height:1em}.ed-odel:hover{color:#8e2a43;background:rgba(142,42,67,.08)}

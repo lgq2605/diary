@@ -55,6 +55,14 @@ The lock checks the combination a moment after the last wheel stops; a wrong one
 
 **Sync status** (bottom right while writing): *Syncing…* → *Saved*; *Offline – saved on this device* when there is no connection. Nothing is lost: the changes wait in a queue and upload by themselves.
 
+**Upload a website (owner).** In edit mode choose **Websites** in the tool bar, then *A ZIP file…*, *A folder…* or *A single .html file…*. The start page, title and preview picture are found automatically and a clickable picture of the website is placed on the page you are writing. Websites belong to that diary only: they are stored in the `diary-sites` bucket under `<diary id>/websites/<site id>/` and listed by `unlock_diary` after the code and digits are accepted. Details and limits: [PORTALS.md](PORTALS.md). Delete one with the cross next to it in the same menu.
+
+**Delete a page (owner).** In the page-tools bar under the book, press the bin. An empty page goes at once. A page with words, a photo, a website portal, a mood, a favourite, a bookmark or a memory first asks in a paper card. The diary always keeps one page (the bin is hidden when only one is left). Deleting a page also removes its photos, bookmark, favourite, memories and entry mood, here and in the cloud, and the pages after it are renumbered.
+
+**Delete a photo.** Removing a picture from a page (the photo's *Remove* button, Backspace, replacing it, or deleting its page) deletes it for good: from this browser, the `diary_photos` row and the file in `diary-media`. Ctrl+Z right after still brings it back. Deletions made offline wait in a queue (`pending_deletes`, kept in this browser) and are sent when the connection is back or at the next unlock, so a deleted item never reappears.
+
+> **After updating the app, run `supabase-schema.sql` again.** The photo-deletion fix needs its storage policy (Storage looks a file up before deleting it) and the `delete_daily_mood` function; uploaded websites need the `diary_websites` table, its two functions, the updated `unlock_diary` and the `diary-sites` bucket. Symptom of the old schema: pictures deleted in the diary stay in the bucket, and the app reports *"A deleted photo is still in the cloud storage"*.
+
 ## 3. How safe is it? (honest summary)
 
 - Tables are closed to the public API. Passcode and Owner Key are never sent as typed: the browser sends a SHA-256 hash salted with the Diary Code, and the database hashes it again before storing or comparing.
@@ -86,6 +94,8 @@ The lock checks the combination a moment after the last wheel stops; a wrong one
 | "Sync problem – will retry" | open the browser console (F12); the first line says why. Most often: the Owner Key is not accepted (enter it again in Settings) |
 | the slip never says *Found it* | the code was typed with other characters; use letters, digits, `-` or `_` (3–32). Spaces become dashes and accents are dropped |
 | photo does not show for a viewer | the bucket `diary-media` is not *Public* |
+| a website will not open for a viewer, or "files could not be found" | the bucket `diary-sites` is not *Public* (the schema creates it as public), or the schema was not run again after updating |
+| "A deleted photo is still in the cloud storage" | run `supabase-schema.sql` again (it adds the storage policy that lets the app remove files) |
 
 ## 6. Testing the SQL and the app without Supabase
 

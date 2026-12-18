@@ -49,6 +49,7 @@
     date: svg('<rect x="4.5" y="5.5" width="15" height="14" rx="1.6"/><path d="M4.5 9.5h15M8.5 3.8v3.4M15.5 3.8v3.4"/>'),
     mood: svg('<circle cx="12" cy="12" r="7.6"/><path d="M8.8 14.1c1.9 2 4.5 2 6.4 0M9.2 9.8h.01M14.8 9.8h.01" stroke-width="2"/>'),
     star: on => '<svg viewBox="0 0 24 24" fill="' + (on ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.8l2.5 5.2 5.6.8-4.1 3.9 1 5.6L12 16.6l-5 2.7 1-5.6L3.9 9.8l5.6-.8z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l.8 12h8.4L17 7M10 11v5M14 11v5"/></svg>',
     mark: on => '<svg viewBox="0 0 24 24" fill="' + (on ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.8h10v16.4l-5-3.9-5 3.9z"/></svg>',
     heart: on => '<svg viewBox="0 0 24 24" fill="' + (on ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19.4s-6.9-4.2-6.9-9.2a3.8 3.8 0 0 1 6.9-2.2 3.8 3.8 0 0 1 6.9 2.2c0 5-6.9 9.2-6.9 9.2z"/></svg>'
   };
@@ -59,7 +60,8 @@
   const bMood = mk('pt-mood', IC.mood, 'How this entry felt', () => openPop('mood'));
   const bFav = mk('pt-fav', IC.star(false), 'Favourite entry', () => { const id = E.targetPage(); if (id && Docs.canEdit()) Docs.setMeta(id, { fav: !Docs.meta(id).fav }); });
   const bMark = mk('pt-mark', IC.mark(false), 'Bookmark this page', () => { const id = E.targetPage(); if (id && Docs.canEdit()) Docs.toggleBookmark(id); });
-  pt.append(lab, bDate, bMood, bFav, bMark);
+  const bDel = mk('pt-del', IC.trash, 'Delete this page', () => { const id = E.targetPage(); if (id && Docs.canEdit()) E.deletePage(id); });
+  pt.append(lab, bDate, bMood, bFav, bMark, bDel);
   pt.addEventListener('mousedown', e => { if (!(e.target.closest && e.target.closest('input'))) e.preventDefault(); });      // keep the caret where it is
   E.dock.insertBefore(pt, E.button);
 
@@ -67,6 +69,7 @@
     const id = E.targetPage(), m = id ? Docs.meta(id) : null, n = id ? Docs.pageNumber(id) : null, bm = id ? Docs.isBookmarked(id) : false;
     lab.textContent = n ? 'p.\u2009' + n : '';
     [bDate, bMood, bFav, bMark].forEach(b => { b.disabled = !id || E.busy; });
+    const last = Docs.pageCount <= 1; bDel.disabled = !id || E.busy || !Docs.canEdit() || last; bDel.style.display = last || !Docs.canEdit() ? 'none' : ''; bDel.dataset.tip = last ? 'The diary keeps at least one page' : 'Delete this page';
     bMood.innerHTML = m && m.mood && S ? S.glyph(m.mood, 'pt') : IC.mood; bMood.classList.toggle('is-on', !!(m && m.mood));
     bMood.dataset.tip = m && m.mood && S ? 'Entry mood: ' + S.moodLabel(m.mood) : 'How this entry felt';
     bFav.innerHTML = IC.star(!!(m && m.fav)); bFav.setAttribute('aria-pressed', !!(m && m.fav)); bFav.classList.toggle('is-on', !!(m && m.fav)); bFav.dataset.tip = m && m.fav ? 'Remove from favourites' : 'Favourite entry';

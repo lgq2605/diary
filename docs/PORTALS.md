@@ -7,22 +7,47 @@ screen (the camera of the 3D scene flies into the picture), the real website app
 
 | File | Role |
 |---|---|
-| `Websites/registry.js` | The list of websites (id, title, entry, preview, aspect, background, page, sessionStorageKeys). The only thing to edit to add a site. |
-| `Websites/<folder>/` | One independent website each. Never merged into the Diary. |
-| `portal.js` | Everything dynamic: registry validation, kept-alive iframes, the zoom transition, the picture on the page and its edit bar, one-time placement. |
+| `site-import.js` | The importer. From a ZIP, a folder or one `.html` file it finds the files, the entry page, the title and the preview picture by itself (details below). Pure parts are unit-tested in Node. |
+| `portal.js` | Everything dynamic: the diary's website list, downloading a site's files, the kept-alive iframes (service-worker address, or blob: fallback), the zoom transition, the picture on the page and its edit bar, upload / delete. |
 | `portal.css` | Styles for the picture, the three layers (iframes < zoom < back arrow) and the arrow. |
+| `sw.js` | The virtual address `<app>/__diary_portal__/<diary id>/<site id>/<path>`, answered from IndexedDB with the right content type and Range support. |
+| `diary-store.js` | IndexedDB: the `sites` store of each diary (metadata) and the shared database `diary-of-sites` (the files). |
+| `cloud-store.js` | Uploads a site's files to the `diary-sites` bucket and registers it (`upsert_diary_website`), downloads missing files, deletes row + files. |
+| `supabase-schema.sql` | `diary_websites`, `upsert_diary_website`, `delete_diary_website`, `unlock_diary` returns the list, the `diary-sites` bucket and its policies. |
 | `tools/src/diary-tiptap.js` → `vendor/tiptap.js` | The `websitePortal` Tiptap block (rebuilt bundle; it only describes the block, `portal.js` draws it). |
-| `index.html` | Small additions to the scene script: the camera dive (`DiaryScene.portalDive()/portalRelease()`, a new camera branch next to the opening zoom), `suspend()/resume()` (stop/restart the 3D loop) and `audio()`. |
-| `editor-toolbar.js` | The **Insert website** menu (hidden when the registry is empty). |
-| `sw.js` | A `Websites/` branch (see "Offline"). |
-| `.github/scripts/check-pwa.js` | Fails the deploy if a registered entry or preview file is missing. |
+| `index.html` | Small additions to the scene script: the camera dive (`DiaryScene.portalDive()/portalRelease()`), `suspend()/resume()` (stop/restart the 3D loop) and `audio()`. |
+| `editor-toolbar.js` | The **Websites** menu (owner only): put a website on the page, delete one, upload a ZIP / folder / .html file. |
+
+There is **no `Websites/` folder and no registry** any more: a website belongs to the diary it was uploaded into, never to the repository and never to another diary.
+
+## Uploading a website (owner)
+
+Edit mode → **Websites** (globe icon) → *A ZIP file…*, *A folder…* or *A single .html file…*. Nothing has to be configured:
+
+1. **Files.** ZIPs are opened in the browser (`DecompressionStream`; stored and deflated entries, no password, no ZIP64). Junk (`__MACOSX`, `.DS_Store`, `.git`, `node_modules`, `Thumbs.db`) and unsafe paths (`..`) are dropped.
+   If every file sits inside one wrapper folder (`my-site/index.html`) the wrapper is removed, so `index.html` ends up at the root. Limits: 800 files, 40 MB per file, 80 MB per site.
+2. **Entry page.** Root `index.html` (or `index.htm`); else any root `.html` (e.g. `5-months.html`, or the single file picked); else the shallowest `.html` (an `index.html` wins a tie). No `.html` at all: *"No .html page was found…"* and nothing is added.
+3. **Title.** The entry page's `<title>`; else the ZIP / folder / file name made readable.
+4. **Preview picture.** `preview.(png|jpg|jpeg|webp)`, then `thumbnail.*`, then `cover.*` (any folder, shallowest first, case-insensitive), then the first usable image of the bundle (it must decode).
+   A site with no usable picture gets a card drawn on a canvas: its title in the diary's script on warm paper. The picture's aspect ratio is stored, so the page layout is right before it loads.
+5. **Keeping it.** The files go to IndexedDB (`diary-of-sites`), the record to the diary's `sites` store, and the owner's cloud sync uploads the files to `diary-sites/<diary id>/websites/<site id>/…` and registers the row (offline: it waits in the outbox).
+   The portal block is placed on the page you are writing, and the website joins the diary's list (*Websites → Put on this page*).
+
+**Deleting.** *Websites → ×* next to a website, or the bin in the block's edit bar: every portal block of it is removed from the pages, its files leave IndexedDB, and in the cloud the row, the preview and every file are removed (kept in the `pending_deletes` queue until it is done).
+Deleting a **page** also deletes the websites that were uploaded on it, unless a block of theirs is still on another page. Removing only the block (*Remove from this page*) keeps the website in the list.
 
 ## How it works
 
 **The block.** A portal is a page-document node `websitePortal {websiteId, width, align, caption, assetId?}`. It lives in the same Tiptap document as the text and
 photos, so it is saved in IndexedDB, included in backups and works on any page, any number of times. A custom preview picture is stored as an ordinary photo asset
-(`assetId`), so it survives the photo clean-up and backup/restore. If the website id is not in the registry, or the preview file is missing, the block shows a
+(`assetId`); without one, the website's own preview file is shown. If the website id is not in the diary's list, or the preview file is missing, the block shows a
 neutral placeholder and keeps your content.
+
+**Serving the files.** Before the iframe is created every file of the site is on this device (downloaded from the public bucket if needed). The iframe then loads
+`<app>/__diary_portal__/<diary id>/<site id>/<entry>`; `sw.js` answers it (and every sub-resource: `href="love.css"`, `src="image/1.jpg"`, `fetch('data.json')`, fonts, audio with Range) from IndexedDB with the file's own content type.
+The answer carries `X-Diary-Portal: 1`, which is how the page knows the service worker (and not a plain 404) answered. **Without an active service worker** (first visit before it took control, or a browser that has none) the entry page
+is rebuilt from `blob:` URLs: relative `src`/`href`/`srcset`/`poster`, `<style>` and linked CSS (`url()`, `@import`) are rewritten, and `fetch` / `XMLHttpRequest` of a relative file are patched.
+In that fallback only the entry page can be shown (links to other pages of the site, and files assigned from script such as `img.src = 'image/2.jpg'`, are not rewritten).
 
 **Entering = the camera moves.** Clicking the picture starts a dive of the *real scene camera* (`portalDive` in `index.html`), built on the same principles as the
 diary-opening zoom: the camera is placed from an aim point and a distance, the aim glides from where the camera looks now to the picture's centre, the distance shrinks
@@ -36,8 +61,8 @@ is ready, the live site **dissolves in** (about 0.44 s) over the picture while t
 ready yet, the picture covers the screen with a spinner; if the page is missing, offline or times out there is a clear message with *Try again* / *Back to the diary*.
 If the camera cannot be driven (should not happen), the earlier aligned overlay zoom is used as a fallback.
 
-**Being inside.** Nothing of the diary is painted (`visibility`), reachable (`inert`) or drawn (3D loop and music stopped). The iframe has no toolbar, no sandbox
-restrictions and its own scrolling, forms, history, storage and scripts. The arrow is a Diary element above the iframe's layer, so the site cannot cover it.
+**Being inside.** Nothing of the diary is painted (`visibility`), reachable (`inert`) or drawn (3D loop and music stopped). The iframe has no toolbar and its own scrolling, forms, history, storage and scripts;
+it is sandboxed only so that it cannot navigate the diary away (`allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads allow-pointer-lock`). The arrow is a Diary element above the iframe's layer, so the site cannot cover it.
 Keys are not passed to the diary while a site is open; **Esc** leaves when the Diary itself has focus.
 
 **Leaving.** The arrow covers the website with its picture, hides the website (not destroys it), puts the camera back on the settled book view (`portalRelease`, hidden behind
@@ -49,17 +74,15 @@ spread; nothing is navigated.
 - **Leave and come back (same visit):** the iframe is created on first open and afterwards only hidden (`visibility:hidden`, never `display:none`, never removed),
   so its JavaScript, scroll position, current page/route and form text are exactly as left.
 - **Refresh, or reopen the Diary:** iframes exist only for the life of the diary page, so a reload starts every website fresh and loads it again on first open.
-  `sessionStorage` is the one browser store that survives a refresh, so a website may declare `sessionStorageKeys: ['w1:']` in the registry: keys with those prefixes
-  (and only those) are cleared every time the Diary loads. Every other key (the Diary's own, other websites') is left alone.
+  A website's own `sessionStorage` / `localStorage` / IndexedDB are the browser's, not erased by the Diary.
 - **Never erased:** `localStorage`, IndexedDB, cookies and the visitor's diary content. Nothing in the Diary deletes them to get a fresh session.
-- **Optional integration:** copy `Websites/website-02/js/diary-portal-client.js` into a website to receive `portal:session` (new `sessionId` per Diary load),
-  `portal:pause` and `portal:resume` messages, e.g. to pause video or timers while the site is hidden. Developers can call `DiaryPortal.reset(id)` to forget a session.
+- **Optional integration:** a website can listen for `portal:session` (new `sessionId` per Diary load), `portal:pause` and `portal:resume` messages (`window.addEventListener('message', …)`, `event.data.source === 'diary-of'`),
+  e.g. to pause video or timers while the site is hidden. Developers can call `DiaryPortal.reset(id)` to forget a session.
 
 ## Offline
 
-`sw.js` pre-caches the registry and every registered preview picture with the app. Website files are cached as they are visited (network first, copy kept in the
-separate `portal-websites` cache, never touched by the app-update clean-up). A visited website therefore opens offline; one never visited shows the "could not be
-opened" screen. **A website with no `Websites/` branch would receive the diary's own `index.html`** — keep websites inside `Websites/`.
+A website opens offline once its files are on the device (they are downloaded the first time it is opened, or at once for the diary's owner who uploaded it). The previews on the pages are downloaded when the page is shown.
+A site never opened on this device, with no connection, shows the "could not be opened" screen. The app's own cache never contains website files.
 
 ## Limits and decisions
 
@@ -70,8 +93,11 @@ opened" screen. **A website with no `Websites/` branch would receive the diary's
 - During the dive the page re-lays itself out at each size (editor behaviour), which shifts the picture by up to about 2% of its width on the paper; it tracks its place to
   under 1% every frame, and the shift is invisible once the picture fills the screen.
 - Exit still shrinks a picture overlay onto the page (the camera is restored first, hidden behind it); only the entry is a camera move.
-- The sites are trusted: same origin, no sandbox, so a site can technically reach the Diary's storage. Only register your own projects. An entry outside
-  `Websites/` is rejected (it could load the diary inside itself); absolute https URLs are allowed but cannot be inspected for errors.
+- **Security: an uploaded website runs with the diary page's own rights** (it has to: its files are served from this origin and its own storage must work), so its script could read this browser's diary data,
+  including an Owner Key kept on this device. The owner uploads their own sites; anyone else is asked once per website and per visit (*"Open this website? … only if you trust the person who shared this diary"*).
+  Only upload code you trust, and only open websites from diaries you trust. The sandbox attribute prevents navigating the diary away; it does not isolate storage.
+- The website files are in a public bucket under unguessable paths (`<diary id>/websites/<site id>/…`) and the list is only returned after code + passcode are verified; whoever is given a file's link can fetch that file.
+  Supabase serves HTML from storage as plain text; that is why the app downloads the files and serves them itself with the right content types.
 - The browser Back button / Android back gesture is not tied to the arrow (it would go back inside the website or leave the app).
 - A hidden website keeps running its timers; use the pause message to quiet it. Site files cached for offline are not size-limited.
 - The Diary's piano is paused while a site is open and resumes on exit.
@@ -90,5 +116,5 @@ opened" screen. **A website with no `Websites/` branch would receive the diary's
 | Failures: missing site -> message with retry/back (and the arrow), invalid/escaping entry rejected, missing preview and unknown id -> placeholder, registry `page` placed once | pass (14/14) |
 | Edit bar (size, align, caption, custom preview, switch website, remove/undo), keyboard Tab/Enter and focus return | pass (16/16) |
 | Phone viewport: tap to enter, 46 px arrow, no horizontal overflow, rotation while open | pass (10/10) |
-| Service worker: iframe gets the website (not the diary), precache, runtime cache, offline | pass |
+| Service worker: iframe gets the website (not the diary) from IndexedDB, blob: fallback, offline | see `tools/cloud-tests/e2e_site_test.py` |
 | Not tested: real-GPU smoothness, Safari/Firefox, a website with its own service worker, cross-origin entries | open |

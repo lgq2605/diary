@@ -38,6 +38,7 @@
     site: svg('<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 9h17M6.5 7h.01M9 7h.01" stroke-width="2"/><path d="M12 17l3.2-3.2M13 13.2h2.4v2.4"/>'),
     image: svg('<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.4"/><path d="M5 17l5-5 4 4 2-2 3 3"/>'),
     clear: svg('<path d="M5 6h9M9.5 6v10"/><path d="M14.5 14l5 5M19.5 14l-5 5"/>'),
+    trash: svg('<path d="M5 7h14M10 7V5h4v2M7 7l.8 12h8.4L17 7M10 11v5M14 11v5"/>'),
     marker: svg('<path d="M15 4.5l4.5 4.5L10 18.5 5.5 14z"/><path d="M5.5 14L4 19.5l6-1"/>'),
     chev: svg('<path d="M7 10l5 5 5-5"/>'), more: svg('<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.6"/>')
   };
@@ -168,12 +169,28 @@
     const redo = button('ed-ico', ICON.redo, 'Redo', MOD + (IS_MAC ? SHIFT + 'Z' : 'Y'), () => run(c => c.redo())); add(gEdit, redo, e => { redo.disabled = !e.can().redo(); });
     add(gEdit, button('ed-ico', ICON.all, 'Select all', MOD + 'A', () => run(c => c.selectAll())), () => {}, true);
     add(gEdit, button('ed-ico', ICON.image, 'Insert photo', '', () => { if (window.DiaryImages) DiaryImages.pick(ed()); }), () => {});
-    const site = button('ed-ico ed-menu', ICON.site, 'Insert website', '', () => openPop(site, p => {      // only shown when Websites/registry.js lists at least one website
-      const P = window.DiaryPortal; p.appendChild(h('div', 'ed-ph', 'Website'));
-      for (const s of (P ? P.list() : [])) p.appendChild(option(s.title, false, '', () => P.insert(ed(), s.id)));
+    /* Websites (owner only): put one of this diary's websites on the page, delete one for good, or upload a new one (a ZIP, a folder or a single .html file: everything else is worked out by itself) */
+    const site = button('ed-ico ed-menu', ICON.site, 'Websites', '', () => openPop(site, p => {
+      const P = window.DiaryPortal; if (!P) return;
+      const all = P.list();
+      if (all.length) p.appendChild(h('div', 'ed-ph', 'Put on this page'));
+      for (const s of all) {
+        const row = h('div', 'ed-orow'), del = h('button', 'ed-odel', ICON.trash); del.type = 'button'; del.title = 'Delete \u201c' + s.title + '\u201d from the diary'; del.setAttribute('aria-label', 'Delete website ' + s.title);
+        row.append(option(s.title, false, '', () => P.insert(ed(), s.id)), del);
+        del.addEventListener('click', async e => {
+          e.stopPropagation(); closePop();
+          const yes = window.DiaryDialog ? await DiaryDialog.confirm({ title: 'Delete \u201c' + s.title + '\u201d?', body: 'The website, its preview and every copy of it on the pages will be removed for good from this device and from the cloud.', ok: 'Delete website', cancel: 'Cancel' }) : false;
+          if (yes) P.removeSite(s.id);
+        });
+        p.appendChild(row);
+      }
+      p.appendChild(h('div', 'ed-ph', 'Upload a website'));
+      p.appendChild(option('A ZIP file\u2026', false, '', () => P.upload('zip', ed())));
+      p.appendChild(option('A folder\u2026', false, '', () => P.upload('folder', ed())));
+      p.appendChild(option('A single .html file\u2026', false, '', () => P.upload('html', ed())));
     }));
     site.setAttribute('aria-haspopup', 'listbox'); site.setAttribute('aria-expanded', 'false');
-    add(gEdit, site, () => { site.hidden = !(window.DiaryPortal && window.DiaryPortal.list().length); });
+    add(gEdit, site, () => { site.hidden = !(window.DiaryPortal && window.DiaryDocs && DiaryDocs.canEdit()); });
     add(gEdit, button('ed-ico', ICON.clear, 'Clear formatting', '', () => run(c => c.unsetAllMarks())), () => {}, true);
 
     /* "more" button (small screens only: CSS hides it otherwise) */

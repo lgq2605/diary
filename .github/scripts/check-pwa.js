@@ -8,7 +8,7 @@ const exists = f => fs.existsSync(path.join(root, f));
 const syntax = (code, name) => { try { new vm.Script(code, { filename: name }); } catch (e) { errors.push(`syntax error in ${name}: ${e.message}`); } };
 
 const sw = read('sw.js'), pwa = read('pwa.js'), html = read('index.html'), manifestText = read('manifest.webmanifest');
-syntax(sw, 'sw.js'); syntax(pwa, 'pwa.js'); for (const f of ['diary-store.js', 'cloud-store.js', 'entry.js', 'supabase-config.js', 'editor.js', 'editor-doc.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'sections.js', 'tabs.js', 'portal.js', 'Websites/registry.js']) syntax(read(f), f);
+syntax(sw, 'sw.js'); syntax(pwa, 'pwa.js'); for (const f of ['diary-store.js', 'cloud-store.js', 'entry.js', 'dialog.js', 'site-import.js', 'supabase-config.js', 'editor.js', 'editor-doc.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'sections.js', 'tabs.js', 'portal.js']) syntax(read(f), f);
 (html.match(/<script>([\s\S]*?)<\/script>/g) || []).forEach((s, i) => syntax(s.replace(/^<script>|<\/script>$/g, ''), 'index.html inline script #' + (i + 1)));
 
 const m = sw.match(/const CORE = (\[[\s\S]*?\]);/);
@@ -34,21 +34,8 @@ const refs = [...htmlNoData.matchAll(/(?:src|href)="([^"#]+)"/g)].map(x => x[1])
 for (const r of refs.filter(r => !/^(https?:|data:)/.test(r))) if (!exists(r)) errors.push('index.html references a missing file: ' + r);
 
 for (const css of ['fonts.css', 'editor.css', 'sections.css', 'entry.css']) for (const m of read(css).replace(/url\("data:[^"]*"\)/g, '').matchAll(/url\((?!["']?data:)([^)]+)\)/g)) { const r = m[1].replace(/["']/g, ''); if (!exists(r)) errors.push(css + ' references a missing file: ' + r); }
-/* Website portals: every registered website must exist, so a typo in Websites/registry.js can never publish a diary with a dead door. */
-{
-  const ctx = { window: {} }; ctx.self = ctx.window;
-  try { vm.runInNewContext(read('Websites/registry.js'), ctx); } catch (e) { errors.push('Websites/registry.js does not run: ' + e.message); }
-  const reg = ctx.window.DiaryWebsiteRegistry || [], ids = new Set();
-  if (!Array.isArray(reg)) errors.push('Websites/registry.js must set window.DiaryWebsiteRegistry to an array');
-  else for (const w of reg) {
-    const tag = 'registry entry "' + (w && w.id) + '": ';
-    if (!w || !/^[A-Za-z0-9_-]+$/.test(w.id || '')) { errors.push(tag + 'id must be letters, digits, - or _'); continue; }
-    if (ids.has(w.id)) errors.push(tag + 'duplicate id'); ids.add(w.id);
-    if (typeof w.entry !== 'string' || !/^Websites\/[^/].*\.html?$/i.test(w.entry) || w.entry.includes('..')) errors.push(tag + 'entry must be a .html path inside Websites/ (got ' + w.entry + ')');
-    else if (!exists(w.entry)) errors.push(tag + 'entry file is missing: ' + w.entry);
-    if (w.preview && !/^(https?:)?\/\//.test(w.preview) && !exists(w.preview)) errors.push(tag + 'preview file is missing: ' + w.preview);
-    if (w.page !== undefined && !(Number.isInteger(w.page) && w.page > 0)) errors.push(tag + 'page must be a positive whole number');
-  }
-}
+/* Website portals no longer live in the repository: each diary's owner uploads their own (site-import.js, portal.js), so there is nothing here to check except that the code is present. */
+for (const f of ['portal.js', 'site-import.js']) if (!exists(f)) errors.push('missing ' + f);
+if (exists('Websites')) console.warn('Note: the static Websites/ folder is no longer used (websites are uploaded privately into a diary, see docs/PORTALS.md). It can be deleted from the repository.');
 if (errors.length) { console.error('PWA check FAILED:\n - ' + errors.join('\n - ')); process.exit(1); }
 console.log('PWA check passed: service worker, manifest, icons and every referenced file are in place.');

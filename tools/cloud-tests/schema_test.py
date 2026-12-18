@@ -147,6 +147,72 @@ s = call("update_diary_settings", A, oa, J({"pageNumbers": False, "extra": 1}))[
 check("settings merge", s == {"pageNumbers": False, "extra": 1}, s)
 must_fail("settings must be an object", E.InvalidParameterValue, "update_diary_settings", A, oa, J([1, 2]))
 
+print("daily mood deletion")
+must_fail("delete_daily_mood (wrong token)", E.InsufficientPrivilege, "delete_daily_mood", A, ob, "2026-12-02")
+check("delete_daily_mood removes the day", call("delete_daily_mood", A, oa, "2026-12-02")["deleted"] is True)
+check("deleting a day that has no mood says so", call("delete_daily_mood", A, oa, "2026-12-02")["deleted"] is False)
+
+print("storage policies (the real policies, run as anon on storage.objects)")
+def anon_sql(q, *a):
+    cur.execute(q, a); return cur.fetchall() if cur.description else None
+free_path, kept_path = A + "/free.png", A + "/kept.png"
+try:
+    anon_sql("insert into storage.objects (bucket_id, name) values ('diary-media', %s) returning id", free_path); ok = True
+except Exception: ok = False
+check("anon can add a file inside an existing diary's folder", ok)
+try:
+    anon_sql("insert into storage.objects (bucket_id, name) values ('diary-media', %s)", "00000000-0000-0000-0000-000000000000/x.png"); ok = False
+except E.InsufficientPrivilege: ok = True
+except Exception as e: ok = "row-level security" in str(e)
+check("anon can not add a file for a diary that does not exist", ok)
+anon_sql("insert into storage.objects (bucket_id, name) values ('diary-media', %s)", kept_path)
+call("upsert_diary_photo", A, oa, J({"asset_id": "im_kept", "page_id": "pg_1", "storage_path": kept_path, "created_at": now}))
+check("a file nobody registered can be found (Storage looks it up before it deletes)", anon_sql("select count(*) from storage.objects where bucket_id = 'diary-media' and name = %s", free_path)[0][0] == 1)
+check("a registered photo can NOT be found or listed through the API", anon_sql("select count(*) from storage.objects where bucket_id = 'diary-media' and name = %s", kept_path)[0][0] == 0)
+check("listing the bucket never shows registered photos", all(r[0] != kept_path for r in anon_sql("select name from storage.objects where bucket_id = 'diary-media'")))
+check("a registered photo can not be deleted", anon_sql("delete from storage.objects where bucket_id = 'diary-media' and name = %s returning name", kept_path) == [])
+try:
+    r = anon_sql("update storage.objects set name = name where bucket_id = 'diary-media' and name = %s returning name", free_path); ok = r == []
+except E.InsufficientPrivilege: ok = True
+check("files can not be overwritten (no UPDATE policy)", ok)
+check("after the row is gone the file can be deleted", call("delete_diary_photo", A, oa, "im_kept")["storage_path"] == kept_path and anon_sql("delete from storage.objects where bucket_id = 'diary-media' and name = %s returning name", kept_path) == [(kept_path,)])
+check("an unregistered file can be deleted", anon_sql("delete from storage.objects where bucket_id = 'diary-media' and name = %s returning name", free_path) == [(free_path,)])
+
+print("websites")
+site = lambda sid, d, files=2: {"site_id": sid, "page_id": "pg_1", "title": "My site", "entry_path": "index.html", "preview_storage_path": "%s/websites/%s/0_preview.png" % (d, sid), "config": {"aspect": "16/10"},
+    "manifest": [{"path": "index.html", "type": "text/html", "size": 10, "storage_path": "%s/websites/%s/1_index.html" % (d, sid)}, {"path": "css/a.css", "type": "text/css", "size": 5, "storage_path": "%s/websites/%s/2_a.css" % (d, sid)}][:files] + [{"path": "preview.png", "type": "image/png", "size": 1, "storage_path": "%s/websites/%s/0_preview.png" % (d, sid)}]}
+must_fail("upsert website (wrong token)", E.InsufficientPrivilege, "upsert_diary_website", A, ob, J(site("ws_abcdef1", A)))
+must_fail("delete website (wrong token)", E.InsufficientPrivilege, "delete_diary_website", A, ob, "ws_abcdef1")
+check("owner registers a website", call("upsert_diary_website", A, oa, J(site("ws_abcdef1", A)))["ok"] is True)
+must_fail("a manifest path in another diary's folder", E.InvalidParameterValue, "upsert_diary_website", A, oa, J(site("ws_abcdef2", B)))
+bad = site("ws_abcdef3", A); bad["manifest"][0]["storage_path"] = A + "/websites/ws_abcdef3/../x"; must_fail("path traversal in the manifest", E.InvalidParameterValue, "upsert_diary_website", A, oa, J(bad))
+bad = site("ws_abcdef4", A); bad["manifest"] = []; must_fail("empty manifest", E.InvalidParameterValue, "upsert_diary_website", A, oa, J(bad))
+must_fail("bad site id", E.InvalidParameterValue, "upsert_diary_website", A, oa, J(dict(site("x", A), site_id="x y")))
+must_fail("a site id that belongs to another diary can not be taken over", E.UniqueViolation, "upsert_diary_website", B, ob, J(site("ws_abcdef1", B)))
+r = call("unlock_diary", "MY-DIARY", pa, None)
+check("a viewer who knows the passcode gets the websites", [w["site_id"] for w in r["websites"]] == ["ws_abcdef1"] and r["websites"][0]["entry_path"] == "index.html" and r["websites"][0]["title"] == "My site")
+check("a wrong passcode gets nothing", "websites" not in call("unlock_diary", "MY-DIARY", pb, None))
+check("diary B sees none of A's websites", call("unlock_diary", "SECOND", pb, ob)["websites"] == [])
+call("upsert_diary_website", A, oa, J(dict(site("ws_abcdef1", A), title="Renamed")))
+check("upsert updates the same site", [w["title"] for w in call("unlock_diary", "MY-DIARY", pa, None)["websites"]] == ["Renamed"])
+f_ok, f_free = "%s/websites/ws_abcdef1/1_index.html" % A, "%s/websites/ws_new0001/9_x.js" % A
+try:
+    anon_sql("insert into storage.objects (bucket_id, name) values ('diary-sites', %s) returning id", f_free); ok = True
+except Exception: ok = False
+check("storage: anon can add a file into a diary's websites folder", ok)
+for label, name in [("an unknown diary", "00000000-0000-0000-0000-000000000000/websites/ws_abcdef9/a.js"), ("outside the websites folder", A + "/a.js"), ("a sub-folder", A + "/websites/ws_abcdef9/sub/a.js")]:
+    try: anon_sql("insert into storage.objects (bucket_id, name) values ('diary-sites', %s)", name); ok = False
+    except Exception: ok = True
+    check("storage: no upload for " + label, ok)
+anon_sql("insert into storage.objects (bucket_id, name) values ('diary-sites', %s)", f_ok)
+check("storage: files of a registered site can not be found, listed or deleted", anon_sql("select count(*) from storage.objects where bucket_id = 'diary-sites' and name = %s", f_ok)[0][0] == 0 and anon_sql("delete from storage.objects where bucket_id = 'diary-sites' and name = %s returning name", f_ok) == [])
+check("storage: a file of a site that is not registered (yet) can be found and deleted", anon_sql("delete from storage.objects where bucket_id = 'diary-sites' and name = %s returning name", f_free) == [(f_free,)])
+d = call("delete_diary_website", A, oa, "ws_abcdef1")
+check("delete_diary_website returns every file path (and the preview once)", d["deleted"] is True and sorted(d["storage_paths"]) == sorted(["%s/websites/ws_abcdef1/%s" % (A, n) for n in ("0_preview.png", "1_index.html", "2_a.css")]), d)
+check("...and the row is gone", call("unlock_diary", "MY-DIARY", pa, None)["websites"] == [])
+check("after that the files can be removed", anon_sql("delete from storage.objects where bucket_id = 'diary-sites' and name = %s returning name", f_ok) == [(f_ok,)])
+check("deleting an unknown site is harmless", call("delete_diary_website", A, oa, "ws_nothing01")["deleted"] is False)
+
 print("passcode throttle")
 code = call("create_diary", "throttle-me", pa, oa)
 for i in range(11):

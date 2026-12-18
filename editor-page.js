@@ -70,10 +70,12 @@
       if (JSON.stringify(cur) !== JSON.stringify(Docs.get(pageId))) { lastGood = editor.state; lastGoodH = height(); Docs.set(pageId, cur, o.id); }
     }
     function destroy() { commit(); if (editor) { editor.destroy(); editor = null; } host.textContent = ''; full = false; }
+    /* The page is being deleted: drop the editor WITHOUT saving it (no commit, and a pending composition timer finds no editor and does nothing) */
+    function abandon() { if (editor) { editor.destroy(); editor = null; } host.textContent = ''; full = false; pageId = null; }
     host.addEventListener('compositionend', () => setTimeout(() => { if (editor) guard(); }, 0));
 
     return {
-      id: o.id, mount, destroy, commit,
+      id: o.id, mount, destroy, commit, abandon,
       get editor() { return editor; }, get pageId() { return pageId; }, get editable() { return editable; },
       isFull: () => full, recheck: () => editor && measure(),
       setEditable(b) {

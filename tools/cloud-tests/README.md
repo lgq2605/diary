@@ -14,6 +14,11 @@ PGURL=postgresql://user:pw@127.0.0.1/diarytest python3 schema_test.py
 # 3. merge / mapping logic of cloud-store.js (no database, no browser)
 node merge_test.js
 
+# 3b. website importer (ZIP / folder / .html detection):  node import_test.js
+# 4c. private websites end-to-end (upload, service worker + blob rendering, viewer, deletion): STAGE=1|2|3 python3 e2e_site_test.py
+
+# 4b. deletion end-to-end (pages, photos, moods, offline queue): STAGE=1 then STAGE=2 python3 e2e_delete_test.py
+
 # 4. browser end-to-end: serves a copy of the site + a mock Supabase that calls the REAL SQL functions
 #    (copy the site to /tmp/site first, put http://127.0.0.1:8123 + any 20+ character key in its supabase-config.js, and add stub Websites/ files if that folder is missing)
 PGURL=... python3 mock_supabase.py /tmp/site 8123 &

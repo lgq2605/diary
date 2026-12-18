@@ -9,14 +9,12 @@
      Failed / partial downloads are discarded and the current version keeps working. Offline always works. */
 const PREFIX = 'diary-of-';
 const META = 'diary-of-meta';                       // tiny cache that records which version is active / staged
-/* Website portals: the registry lists the independent websites in Websites/ (docs/PORTALS.md). Their preview pictures are pre-cached with the app so the
-   diary pages look right offline; the websites' own files are cached as they are visited (see siteFetch). A missing registry never breaks the worker. */
-try { importScripts('Websites/registry.js'); } catch (e) { /* no registry: no previews to pre-cache */ }
-const PREVIEWS = [...new Set((self.DiaryWebsiteRegistry || []).map(w => w && w.preview).filter(p => typeof p === 'string' && p && !/^(https?:)?\/\//.test(p)))];
-const SITES = 'portal-websites';                  // runtime cache of the websites' own files; deliberately NOT named diary-of-*, so cleanup() never deletes it
-const SITES_PATH = new URL('./Websites/', self.location.href).pathname;
+/* Website portals: the mini websites a diary's owner uploaded live in IndexedDB (database "diary-of-sites", store "files", key '<diary id>/<site id>/<path>'), not in the app.
+   This worker serves them to the portal's iframe under the virtual address  <scope>/__diary_portal__/<diary id>/<site id>/<path>  (see portalFetch): relative addresses inside the
+   site (href="love.css", src="image/1.jpg", fetch('data.json')) then work untouched. Nothing of them is ever in the app's own cache. */
+const PORTAL_PATH = new URL('./__diary_portal__/', self.location.href).pathname;
 const CORE = [
-  './', 'index.html', 'manifest.webmanifest', 'pwa.js', 'portal.js', 'portal.css', 'Websites/registry.js', 'desk-physics.js', 'editor.js', 'editor-doc.js', 'diary-store.js', 'supabase-config.js', 'vendor/supabase.js', 'cloud-store.js', 'entry.js', 'entry.css', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'sections.js', 'tabs.js', 'editor.css', 'sections.css', 'fonts.css', 'vendor/tiptap.js', 'three.min.js',
+  './', 'index.html', 'manifest.webmanifest', 'pwa.js', 'portal.js', 'portal.css', 'site-import.js', 'desk-physics.js', 'editor.js', 'editor-doc.js', 'diary-store.js', 'supabase-config.js', 'vendor/supabase.js', 'cloud-store.js', 'entry.js', 'entry.css', 'dialog.js', 'editor-page.js', 'editor-toolbar.js', 'book3d.js', 'editor-nav.js', 'sections.js', 'tabs.js', 'editor.css', 'sections.css', 'fonts.css', 'vendor/tiptap.js', 'three.min.js',
   'fonts/cormorant-garamond-latin-600-italic.woff2', 'fonts/great-vibes-latin-400-normal.woff2',
   'fonts/cormorant-garamond-latin-wght-italic.woff2', 'fonts/cormorant-garamond-latin-wght-normal.woff2', 'fonts/cormorant-garamond-vietnamese-wght-italic.woff2', 'fonts/cormorant-garamond-vietnamese-wght-normal.woff2', 'fonts/dancing-script-latin-wght-normal.woff2', 'fonts/dancing-script-vietnamese-wght-normal.woff2', 'fonts/eb-garamond-latin-wght-italic.woff2', 'fonts/eb-garamond-latin-wght-normal.woff2', 'fonts/eb-garamond-vietnamese-wght-italic.woff2', 'fonts/eb-garamond-vietnamese-wght-normal.woff2', 'fonts/great-vibes-vietnamese-400-normal.woff2', 'fonts/nunito-latin-wght-normal.woff2', 'fonts/nunito-vietnamese-wght-normal.woff2', 'fonts/patrick-hand-latin-400-normal.woff2', 'fonts/patrick-hand-vietnamese-400-normal.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-192.png', 'icons/icon-maskable-512.png',
@@ -47,7 +45,7 @@ async function broadcast(msg) {
 /* Download every core file fresh (revalidating with the server). Throws if anything is missing -> nothing is staged. */
 async function fetchAll() {
   const files = [];
-  for (const u of CORE.concat(PREVIEWS.filter(u => !CORE.includes(u)))) {
+  for (const u of CORE) {
     const res = await fetch(new Request(u, { cache: 'no-cache' }));
     if (!res || !res.ok) throw new Error('Could not fetch ' + u);
     files.push({ u, res, hash: await sha(await res.clone().arrayBuffer()) });
@@ -102,7 +100,7 @@ self.addEventListener('install', event => {
     await self.skipWaiting();
   })());
 });
-self.addEventListener('activate', event => { event.waitUntil(Promise.all([self.clients.claim(), cleanup()])); });
+self.addEventListener('activate', event => { event.waitUntil(Promise.all([self.clients.claim(), cleanup(), caches.delete('portal-websites')])); });   // (portal-websites: the runtime cache of the old static Websites/ folder)
 
 self.addEventListener('message', event => {
   const type = event.data && event.data.type, src = event.source;
@@ -116,19 +114,32 @@ self.addEventListener('message', event => {
   })());
 });
 
-/* An independent website (Websites/<folder>/...): network first, with a copy kept for offline. It must NEVER get the diary's own index.html — an iframe
-   navigation is a 'navigate' request too, so without this branch every website would show the diary inside itself. */
-async function siteFetch(req) {
-  const cache = await caches.open(SITES);
-  try {
-    const res = await fetch(req);
-    if (res && res.ok && res.status === 200 && res.type === 'basic' && !req.headers.has('range')) cache.put(req, res.clone()).catch(() => {});
-    return res;
-  } catch (e) {
-    const hit = await cache.match(req, { ignoreSearch: false });
-    if (hit) return hit;
-    throw e;
+/* An uploaded website's file, straight from IndexedDB, with its own content type (and Range support for audio / video). The answer carries X-Diary-Portal so the page can tell
+   this worker from a plain 404 of the host (an older worker, or none, would not answer like this). A missing file is a real 404: the page downloads a site's files BEFORE it opens it. */
+function openFilesDb() {
+  return new Promise((ok, no) => {
+    const r = indexedDB.open('diary-of-sites', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('files', { keyPath: 'key' }); };
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+  });
+}
+const getFile = (db, key) => new Promise((ok, no) => { const q = db.transaction('files').objectStore('files').get(key); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+const PORTAL_HEADERS = { 'X-Diary-Portal': '1', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+async function portalFetch(req, url) {
+  const parts = url.pathname.slice(PORTAL_PATH.length).split('/'), d = parts[0], s = parts[1];
+  let path; try { path = parts.slice(2).map(decodeURIComponent).join('/'); } catch (e) { return new Response('Bad address', { status: 400, headers: PORTAL_HEADERS }); }
+  if (!d || !s) return new Response('Not found', { status: 404, headers: PORTAL_HEADERS });
+  let rec;
+  try { const db = await openFilesDb(); rec = await getFile(db, d + '/' + s + '/' + path); if (!rec && (path === '' || path.endsWith('/'))) rec = await getFile(db, d + '/' + s + '/' + path + 'index.html'); db.close(); }
+  catch (e) { return new Response('Storage unavailable', { status: 503, headers: PORTAL_HEADERS }); }
+  if (!rec) return new Response('Not found', { status: 404, headers: PORTAL_HEADERS });
+  const type = rec.type || 'application/octet-stream', size = rec.blob.size, range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') || '');
+  if (range && size) {
+    let a = range[1] === '' ? Math.max(0, size - +range[2]) : +range[1], z = range[1] === '' || range[2] === '' ? size - 1 : Math.min(+range[2], size - 1);
+    if (a > z || a >= size) return new Response(null, { status: 416, headers: Object.assign({ 'Content-Range': 'bytes */' + size }, PORTAL_HEADERS) });
+    return new Response(rec.blob.slice(a, z + 1, type), { status: 206, headers: Object.assign({ 'Content-Type': type, 'Content-Range': 'bytes ' + a + '-' + z + '/' + size, 'Accept-Ranges': 'bytes' }, PORTAL_HEADERS) });
   }
+  return new Response(rec.blob, { status: 200, headers: Object.assign({ 'Content-Type': type, 'Content-Length': String(size), 'Accept-Ranges': 'bytes' }, PORTAL_HEADERS) });
 }
 
 self.addEventListener('fetch', event => {
@@ -136,14 +147,14 @@ self.addEventListener('fetch', event => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;                // never touch other sites
-  const inSites = url.pathname.startsWith(SITES_PATH);
-  const nav = req.mode === 'navigate' && !inSites;
+  if (url.pathname.startsWith(PORTAL_PATH)) { event.respondWith(portalFetch(req, url)); return; }     // an uploaded website's file (also its navigations: they must never get the diary's index.html)
+  const nav = req.mode === 'navigate';
   if (nav) event.waitUntil(check(false));                         // every launch quietly looks for a new version
   event.respondWith((async () => {
     let m = await getMeta();
     if (nav && m.pending && (await self.clients.matchAll({ type: 'window' })).length === 0) { await apply(); m = await getMeta(); }   // fresh launch: adopt the staged update first
     const cache = m.active ? await caches.open(m.active.name) : null;
     const hit = cache && await cache.match(nav ? './index.html' : req, { ignoreSearch: true });
-    return hit || (inSites ? siteFetch(req) : fetch(req));
+    return hit || fetch(req);
   })());
 });

@@ -59,6 +59,9 @@
   }
 
   const docHasContent = n => !!n && (n.type === 'diaryImage' || (n.type === 'text' ? (n.text || '').trim() !== '' : (n.content || []).some(docHasContent)));
+  /* "Is there anything on this page worth a warning before it is deleted?" Words, a photo, a website portal, any other block (scrapbook items will be blocks too). */
+  const PLAIN = new Set(['doc', 'paragraph', 'heading', 'bulletList', 'orderedList', 'listItem', 'blockquote', 'codeBlock', 'hardBreak']);
+  const hasSubstance = n => !!n && (n.type === 'text' ? (n.text || '').trim() !== '' : !!(n.attrs && n.attrs.assetId) || !PLAIN.has(n.type) || (n.content || []).some(hasSubstance));
   const two = n => String(n).padStart(2, '0');
   const ymd = d => d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate());
   const today = () => ymd(new Date());
@@ -132,8 +135,18 @@
     removePage(id) {                                        // never removes the cover or the last remaining page
       if (readOnly) return false;
       const i = order.indexOf(id); if (i < 0 || order.length <= 1) return false;
-      order.splice(i, 1); pages.delete(id); extras.bookmarks = extras.bookmarks.filter(b => b.pageId !== id);
-      emit({ type: 'pages', action: 'remove', id, index: i }); return true;
+      const hadMemories = extras.memories.some(m => m.pageId === id);
+      order.splice(i, 1); pages.delete(id); extras.bookmarks = extras.bookmarks.filter(b => b.pageId !== id); extras.memories = extras.memories.filter(m => m.pageId !== id);   // (its mood and favourite flag are part of the page record and go with it)
+      emit({ type: 'pages', action: 'remove', id, index: i }); if (hadMemories) emit({ type: 'extras', what: 'memories' }); return true;
+    },
+    /* true when deleting the page loses nothing the writer made: no words, photos, portal or other block, no mood / favourite / bookmark / memory */
+    pageIsEmpty(id) {
+      const r = pages.get(id);
+      if (r) {
+        if (hasSubstance(r.doc) || r.mood || r.fav) return false;
+        const sb = r.scrapbookLayout || r.frames; if (sb && (Array.isArray(sb) ? sb.length : Object.keys(sb).length)) return false;
+      }
+      return !extras.bookmarks.some(b => b.pageId === id) && !extras.memories.some(m => m.pageId === id);
     },
 
     /* ----- content ----- */
