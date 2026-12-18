@@ -7,7 +7,7 @@
    the safe functions of supabase-schema.sql. NEVER paste the "service_role" / secret key here.
 
    Leave both empty and the diary still works: it is then kept in this browser only (Diary Codes, the lock and the Owner Key work the same, nothing is uploaded). */
-const SUPABASE_URL = '';
-const SUPABASE_ANON_KEY = '';
+const SUPABASE_URL = 'https://zfreqajxdoquymbrtarf.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_zqGZGws8VuUmMdqruTUGwQ_Nr2L8yrS';
 
 window.DIARY_SUPABASE = { url: SUPABASE_URL.trim().replace(/\/+$/, ''), anonKey: SUPABASE_ANON_KEY.trim() };
